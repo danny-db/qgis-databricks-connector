@@ -1883,6 +1883,7 @@ class DatabaseStructureThread(QThread):
     def __init__(self, connection_config):
         super().__init__()
         self.connection_config = connection_config
+        self.error = ""
     
     def run(self):
         if not DATABRICKS_AVAILABLE:
@@ -1903,18 +1904,21 @@ class DatabaseStructureThread(QThread):
                 self.progress.emit("Loading accessible database structure...")
                 
                 # Query information_schema to get all accessible tables and columns
+                # Sorted in the plugin, not on the server: a server-side sort returns
+                # nothing until the whole scan is done, and a Lakehouse Real-Time
+                # warehouse stops a query that returns no rows for 5 minutes.
                 info_query = """
                     SELECT 
                         table_catalog,
                         table_schema, 
                         table_name,
                         column_name,
-                        data_type
+                        data_type,
+                        ordinal_position
                     FROM system.information_schema.columns 
                     WHERE table_catalog IS NOT NULL 
                         AND table_schema IS NOT NULL
                         AND table_name IS NOT NULL
-                    ORDER BY table_catalog, table_schema, table_name, ordinal_position
                 """
                 
                 QgsMessageLog.logMessage(
@@ -1924,7 +1928,7 @@ class DatabaseStructureThread(QThread):
                 )
                 
                 cursor.execute(info_query)
-                results = cursor.fetchall()
+                results = sorted(cursor.fetchall(), key=lambda r: (r[0], r[1], r[2], r[5] or 0))
                 
                 QgsMessageLog.logMessage(
                     f"Found {len(results)} accessible columns across all tables",
@@ -1974,6 +1978,7 @@ class DatabaseStructureThread(QThread):
             self.finished.emit(structure)
             
         except Exception as e:
+            self.error = str(e)
             QgsMessageLog.logMessage(
                 f"Error loading database structure: {str(e)}",
                 "Query Dialog",
@@ -3235,7 +3240,10 @@ class DatabricksQueryDialog(QDialog):
         self.refresh_db_btn.setEnabled(True)
         
         if not structure:
-            self.db_loading_label.setText("Failed to load database structure. Check connection.")
+            error = getattr(self.db_thread, "error", "")
+            self.db_loading_label.setText(
+                f"Failed to load database structure: {error[:300]}" if error
+                else "Failed to load database structure. Check connection.")
             return
         
         # Populate the tree
