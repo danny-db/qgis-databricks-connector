@@ -15,6 +15,11 @@ What changed in each release of the QGIS Databricks DBSQL Connector, newest firs
 - **Scale and zoom warnings**: the answer notes when a pattern may depend on the view, such as few features in view, class breaks set on the whole layer, quantile classes, or data aggregated to H3 cells or with `GROUP BY`
 - **Option**: *Cite evidence and check claims* (on by default) for *Explain this map*, *Patterns and outliers* and custom prompts
 
+### Genie and finding tables
+- **Every Genie Agent in the picker**: workspaces with more than 20 Genie Agents now see all of them (the list follows every page)
+- **Discover Tables and the Custom Query table tree on Lakehouse Real-Time warehouses**: both now load on large workspaces, where the search could stop early and come back empty
+- **Clearer messages**: if a search for spatial tables or the Custom Query table tree can't load, you see why, instead of *"No spatial tables found"*
+
 ### Sign-in
 - **Back after a break**: if a saved OAuth sign-in has expired and can no longer be renewed (for example after a couple of weeks unused), **Sign in** now opens the browser to sign in again, instead of reporting an error
 
