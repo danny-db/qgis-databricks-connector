@@ -10,7 +10,7 @@ Write any `SELECT` against Databricks, preview the results, and add them to the 
 - **Main dialog:** load a saved connection, then click **Custom Query...** (bottom left).
 - **Browser panel:** right-click a connection → **Execute Custom Query...**; right-click its **⚡ Custom Query** item → **Execute Query...**; or right-click a table → **View Data...** (pre-fills `SELECT * … LIMIT 100`)
 
-The left side, **Database Structure**, lists the catalogs, schemas and tables you can access (click **Refresh** to reload).
+The left side, **Database Structure**, lists the catalogs you can access; expand one to see its schemas, then tables (🗺️ marks tables with a geometry column), then columns. Each level loads in a few seconds as you expand it (click **Refresh** to reload).
 
 ## Run a query
 1. Type or paste your SQL into **SQL Query**.

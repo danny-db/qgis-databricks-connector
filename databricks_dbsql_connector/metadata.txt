@@ -74,8 +74,10 @@ changelog=1.9.0 - Databricks map services (WMS + WFS)
     - Improved: when a saved OAuth sign-in has expired and can't be renewed (e.g. after a
       couple of weeks unused), Sign in opens the browser again instead of showing an error
     - Improved: the Genie Agent picker lists every agent (more than 20 now show)
-    - Improved: Discover Tables and the Custom Query table tree load on Lakehouse
-      Real-Time warehouses in large workspaces; a search that can't load says why
+    - Improved: the Custom Query table tree loads as you expand it (a few seconds per
+      level instead of reading every column up front)
+    - Improved: Discover Tables works on Lakehouse Real-Time warehouses in large
+      workspaces; a search that can't load says why
 
     1.8.1 - Room for longer questions
     - Improved: the Genie Agent and Genie One Question box and the Explain this Map

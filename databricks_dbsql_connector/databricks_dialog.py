@@ -1874,117 +1874,89 @@ import sys
 
 # ===== QUERY DIALOG CLASSES =====
 
+# One level of the Custom Query tree: what an expanded item lists, and the query.
+# Each query covers one catalog, schema or table, so it returns in seconds even on
+# a Lakehouse Real-Time warehouse in a large workspace (a workspace-wide scan can
+# run for minutes there and be stopped or lost before it finishes).
+_TREE_LEVELS = {
+    None: ("catalog", """
+        SELECT catalog_name FROM system.information_schema.catalogs
+        ORDER BY catalog_name"""),
+    "catalog": ("schema", """
+        SELECT schema_name FROM system.information_schema.schemata
+        WHERE catalog_name = :catalog
+        ORDER BY schema_name"""),
+    "schema": ("table", """
+        SELECT table_name,
+               MAX(CASE WHEN data_type IN ('GEOMETRY', 'GEOGRAPHY') THEN 1 ELSE 0 END)
+        FROM system.information_schema.columns
+        WHERE table_catalog = :catalog AND table_schema = :schema
+        GROUP BY table_name
+        ORDER BY table_name"""),
+    "table": ("column", """
+        SELECT column_name, data_type
+        FROM system.information_schema.columns
+        WHERE table_catalog = :catalog AND table_schema = :schema AND table_name = :table
+        ORDER BY ordinal_position"""),
+}
+
+
 class DatabaseStructureThread(QThread):
-    """Thread for loading database structure (catalogs, schemas, tables)"""
-    
-    progress = pyqtSignal(str)  # progress message
-    finished = pyqtSignal(dict)  # database structure dict
-    
-    def __init__(self, connection_config):
+    """Load the children of one Custom Query tree item (catalogs when ``parent`` is None).
+
+    ``parent`` is the item's data dict ({'type': 'catalog', 'name': ...} and so on).
+    Emits the child data dicts; on failure ``error`` holds the message and the list is empty.
+    """
+
+    finished = pyqtSignal(list)
+
+    def __init__(self, connection_config, parent=None):
         super().__init__()
         self.connection_config = connection_config
+        self.parent_data = parent
         self.error = ""
-    
-    def run(self):
-        if not DATABRICKS_AVAILABLE:
-            self.finished.emit({})
-            return
-        
-        structure = {}
-        
-        try:
-            self.progress.emit("Loading database structure...")
-            
-            connection = sql.connect(
-                **connect_kwargs_from_config(self.connection_config)
-            )
 
-            with connection.cursor() as cursor:
-                # Use information_schema to get only accessible tables and columns
-                self.progress.emit("Loading accessible database structure...")
-                
-                # Query information_schema to get all accessible tables and columns
-                # Sorted in the plugin, not on the server: a server-side sort returns
-                # nothing until the whole scan is done, and a Lakehouse Real-Time
-                # warehouse stops a query that returns no rows for 5 minutes.
-                info_query = """
-                    SELECT 
-                        table_catalog,
-                        table_schema, 
-                        table_name,
-                        column_name,
-                        data_type,
-                        ordinal_position
-                    FROM system.information_schema.columns 
-                    WHERE table_catalog IS NOT NULL 
-                        AND table_schema IS NOT NULL
-                        AND table_name IS NOT NULL
-                """
-                
-                QgsMessageLog.logMessage(
-                    f"Querying accessible database structure with: {info_query}",
-                    "Query Dialog",
-                    Qgis.MessageLevel.Info
-                )
-                
-                cursor.execute(info_query)
-                results = sorted(cursor.fetchall(), key=lambda r: (r[0], r[1], r[2], r[5] or 0))
-                
-                QgsMessageLog.logMessage(
-                    f"Found {len(results)} accessible columns across all tables",
-                    "Query Dialog",
-                    Qgis.MessageLevel.Info
-                )
-                
-                # Group results by catalog/schema/table
-                for row in results:
-                    catalog = row[0]
-                    schema = row[1] 
-                    table = row[2]
-                    column_name = row[3]
-                    data_type = row[4]
-                    
-                    # Initialize nested structure
-                    if catalog not in structure:
-                        structure[catalog] = {}
-                    if schema not in structure[catalog]:
-                        structure[catalog][schema] = {}
-                    if table not in structure[catalog][schema]:
-                        structure[catalog][schema][table] = {
-                            'columns': [],
-                            'full_name': f"{catalog}.{schema}.{table}"
-                        }
-                    
-                    # Add column info
-                    structure[catalog][schema][table]['columns'].append({
-                        'name': column_name,
-                        'type': data_type,
-                        'is_geometry': data_type.upper() in ['GEOMETRY', 'GEOGRAPHY']
-                    })
-                
-                total_catalogs = len(structure)
-                total_schemas = sum(len(schemas) for schemas in structure.values())
-                total_tables = sum(len(tables) for catalog in structure.values() for tables in catalog.values())
-                
-                QgsMessageLog.logMessage(
-                    f"Loaded {total_catalogs} catalogs, {total_schemas} schemas, {total_tables} tables",
-                    "Query Dialog",
-                    Qgis.MessageLevel.Info
-                )
-            
-            connection.close()
-            
-            self.progress.emit("Database structure loaded!")
-            self.finished.emit(structure)
-            
+    def run(self):
+        children = []
+        if not DATABRICKS_AVAILABLE:
+            self.error = "databricks-sql-connector is not installed."
+            self.finished.emit(children)
+            return
+        node = self.parent_data or {}
+        kind, query = _TREE_LEVELS[node.get("type")]
+        catalog = node.get("catalog", node.get("name")) if node.get("type") == "catalog" else node.get("catalog")
+        names = {"catalog": catalog}
+        if node.get("type") == "schema":
+            names["schema"] = node["name"]
+        elif node.get("type") == "table":
+            names.update(schema=node["schema"], table=node["name"])
+        params = {k: v for k, v in names.items() if f":{k}" in query}
+        try:
+            connection = sql.connect(**connect_kwargs_from_config(self.connection_config))
+            try:
+                with connection.cursor() as cursor:
+                    cursor.execute(query, params or None)
+                    rows = cursor.fetchall()
+            finally:
+                connection.close()
+            for row in rows:
+                child = {"type": kind, "name": row[0]}
+                if kind in ("schema", "table", "column"):
+                    child["catalog"] = catalog
+                if kind in ("table", "column"):
+                    child["schema"] = names["schema"]
+                if kind == "table":
+                    child["full_name"] = f"{catalog}.{names['schema']}.{row[0]}"
+                    child["has_geometry"] = bool(row[1])
+                if kind == "column":
+                    child.update(table=names["table"], data_type=row[1],
+                                 is_geometry=str(row[1]).upper() in ("GEOMETRY", "GEOGRAPHY"))
+                children.append(child)
         except Exception as e:
             self.error = str(e)
-            QgsMessageLog.logMessage(
-                f"Error loading database structure: {str(e)}",
-                "Query Dialog",
-                Qgis.MessageLevel.Critical
-            )
-            self.finished.emit({})
+            QgsMessageLog.logMessage(f"Error loading the table tree: {e}", "Query Dialog",
+                                     Qgis.MessageLevel.Critical)
+        self.finished.emit(children)
 
 
 class QueryExecutionThread(QThread):
@@ -2889,6 +2861,8 @@ class DatabricksQueryDialog(QDialog):
         self.db_tree = QTreeWidget()
         self.db_tree.setHeaderLabel("Catalogs / Schemas / Tables")
         self.db_tree.itemDoubleClicked.connect(self.on_tree_item_double_clicked)
+        self.db_tree.itemExpanded.connect(self.on_tree_item_expanded)
+        self._tree_threads = {}
         db_layout.addWidget(self.db_tree)
         
         # Loading label
@@ -2899,7 +2873,6 @@ class DatabricksQueryDialog(QDialog):
         parent.addWidget(db_group)
         
         # Store database structure
-        self.database_structure = {}
     
     def setup_query_results_area(self):
         """Setup the query and results area"""
@@ -3210,99 +3183,80 @@ class DatabricksQueryDialog(QDialog):
                 QMessageBox.critical(self, "Layer Creation Failed", message)
     
     def refresh_database_structure(self):
-        """Refresh the database structure tree"""
+        """Reload the table tree: catalogs now, the rest as items are expanded"""
         if not DATABRICKS_AVAILABLE:
             QMessageBox.critical(self, "Missing Dependencies", 
                                "databricks-sql-connector is not installed.")
             return
-        
-        # Clear existing tree
         self.db_tree.clear()
-        self.database_structure = {}
-        
-        # Show loading state
-        self.db_loading_label.setText("Loading accessible database structure (faster than SHOW commands)...")
+        self._tree_threads = {}
+        self.db_loading_label.setText("Loading catalogs...")
         self.refresh_db_btn.setEnabled(False)
-        
-        # Start database structure loading thread
-        self.db_thread = DatabaseStructureThread(self.connection_config)
-        self.db_thread.progress.connect(self.on_db_loading_progress)
-        self.db_thread.finished.connect(self.on_db_structure_loaded)
-        self.db_thread.start()
-    
-    def on_db_loading_progress(self, message):
-        """Update loading progress"""
-        self.db_loading_label.setText(message)
-    
-    def on_db_structure_loaded(self, structure):
-        """Handle loaded database structure"""
-        self.database_structure = structure
-        self.refresh_db_btn.setEnabled(True)
-        
-        if not structure:
-            error = getattr(self.db_thread, "error", "")
-            self.db_loading_label.setText(
-                f"Failed to load database structure: {error[:300]}" if error
-                else "Failed to load database structure. Check connection.")
+        self._load_tree_children(None)
+
+    def _load_tree_children(self, item):
+        """Load one item's children in the background (the catalogs when item is None)."""
+        data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        thread = DatabaseStructureThread(self.connection_config, data)
+        key = id(thread)
+        self._tree_threads[key] = thread          # keep a reference until it finishes
+        thread.finished.connect(lambda children, it=item, k=key: self._on_tree_children(it, k, children))
+        thread.start()
+
+    def _on_tree_children(self, item, key, children):
+        thread = self._tree_threads.pop(key, None)
+        error = getattr(thread, "error", "")
+        if item is None:
+            self.refresh_db_btn.setEnabled(True)
+            if error:
+                self.db_loading_label.setText(f"Failed to load the table tree: {error[:300]}")
+                return
+            for child in children:
+                self._add_tree_item(self.db_tree, child)
+            self.db_loading_label.setText(f"{len(children)} catalogs. Expand to browse; double-click a name "
+                                          "to insert it into the query.")
             return
-        
-        # Populate the tree
-        self.populate_database_tree(structure)
-        total_tables = sum(len(tables) for catalog in structure.values() for tables in catalog.values())
-        self.db_loading_label.setText(f"Loaded {len(structure)} catalogs, {total_tables} accessible tables. Double-click items to insert into query.")
-    
-    def populate_database_tree(self, structure):
-        """Populate the database tree widget"""
-        self.db_tree.clear()
-        
-        for catalog_name, schemas in structure.items():
-            catalog_item = QTreeWidgetItem(self.db_tree)
-            catalog_item.setText(0, f"📁 {catalog_name}")
-            catalog_item.setData(0, Qt.ItemDataRole.UserRole, {'type': 'catalog', 'name': catalog_name})
-            
-            for schema_name, tables in schemas.items():
-                schema_item = QTreeWidgetItem(catalog_item)
-                schema_item.setText(0, f"📂 {schema_name}")
-                schema_item.setData(0, Qt.ItemDataRole.UserRole, {'type': 'schema', 'catalog': catalog_name, 'name': schema_name})
-                
-                for table_name, table_info in tables.items():
-                    table_item = QTreeWidgetItem(schema_item)
-                    
-                    # Check if table has geometry columns
-                    has_geometry = any(col.get('is_geometry', False) for col in table_info.get('columns', []))
-                    table_icon = "🗺️" if has_geometry else "📋"
-                    
-                    table_item.setText(0, f"{table_icon} {table_name}")
-                    table_item.setData(0, Qt.ItemDataRole.UserRole, {
-                        'type': 'table', 
-                        'catalog': catalog_name,
-                        'schema': schema_name,
-                        'name': table_name,
-                        'full_name': table_info.get('full_name', f"{catalog_name}.{schema_name}.{table_name}"),
-                        'columns': table_info.get('columns', [])
-                    })
-                    
-                    # Add columns as children
-                    for col_info in table_info.get('columns', []):
-                        col_item = QTreeWidgetItem(table_item)
-                        
-                        col_icon = "🌍" if col_info.get('is_geometry', False) else "📝"
-                        col_type = col_info.get('type', 'unknown')
-                        
-                        col_item.setText(0, f"{col_icon} {col_info['name']} ({col_type})")
-                        col_item.setData(0, Qt.ItemDataRole.UserRole, {
-                            'type': 'column',
-                            'catalog': catalog_name,
-                            'schema': schema_name,
-                            'table': table_name,
-                            'name': col_info['name'],
-                            'data_type': col_type,
-                            'is_geometry': col_info.get('is_geometry', False)
-                        })
-        
-        # Expand first level (catalogs)
-        self.db_tree.expandToDepth(0)
-    
+        item.takeChildren()                       # the "Loading..." placeholder
+        if error:
+            failed = QTreeWidgetItem(item)
+            failed.setText(0, f"⚠️ Couldn't load: {error[:200]}")
+            data = dict(item.data(0, Qt.ItemDataRole.UserRole))
+            data["loaded"] = False                # expanding again retries
+            item.setData(0, Qt.ItemDataRole.UserRole, data)
+            return
+        for child in children:
+            self._add_tree_item(item, child)
+        if not children:
+            QTreeWidgetItem(item).setText(0, "(empty)")
+
+    def _add_tree_item(self, parent, data):
+        icons = {"catalog": "📁", "schema": "📂", "column": "📝"}
+        if data["type"] == "table":
+            icon = "🗺️" if data.get("has_geometry") else "📋"
+            label = data["name"]
+        elif data["type"] == "column":
+            icon = "🌍" if data.get("is_geometry") else "📝"
+            label = f"{data['name']} ({data.get('data_type', 'unknown')})"
+        else:
+            icon, label = icons[data["type"]], data["name"]
+        item = QTreeWidgetItem(parent)
+        item.setText(0, f"{icon} {label}")
+        item.setData(0, Qt.ItemDataRole.UserRole, data)
+        if data["type"] != "column":
+            QTreeWidgetItem(item).setText(0, "Loading...")   # shows the expand arrow
+        return item
+
+    def on_tree_item_expanded(self, item):
+        data = item.data(0, Qt.ItemDataRole.UserRole) or {}
+        if data.get("type") == "column" or data.get("loaded"):
+            return
+        data = dict(data)
+        data["loaded"] = True
+        item.setData(0, Qt.ItemDataRole.UserRole, data)
+        item.takeChildren()
+        QTreeWidgetItem(item).setText(0, "Loading...")
+        self._load_tree_children(item)
+
     def on_tree_item_double_clicked(self, item, column):
         """Handle double-click on tree item to insert into query"""
         data = item.data(0, Qt.ItemDataRole.UserRole)
