@@ -4,7 +4,10 @@ Databricks (Foundation Model APIs) and streams back an explanation.
 
 The request carries a screenshot of the map canvas plus "map facts" (area,
 scale, layers, and what each layer's style encodes) so the model can read the
-legend instead of guessing colours. It uses the plugin's saved connection and
+legend instead of guessing colours. With "Cite evidence and check claims" on
+(the default), the facts carry IDs the model must cite, a reference grid is
+drawn on the image, and the plugin checks each claim against the features in
+view (see databricks_map_evidence). It uses the plugin's saved connection and
 sign-in, so there is no API key to set up. Optional knobs: model, prompt
 preset or custom prompt, image size, and follow-up questions.
 """
@@ -31,12 +34,14 @@ from qgis.core import (
 from .databricks_auth import AUTH_PAT, get_bearer_token, normalise_auth_method
 from . import databricks_ai_core as ai
 from .databricks_chat_input import ChatInput, GrowingTextEdit
+from . import databricks_map_evidence as evidence
 
 _SETTINGS = "DatabricksConnector/ExplainMap"
 _CONNECTIONS = "DatabricksConnector/Connections"
 IMAGE_SIZES = [("Small (1024 px)", 1024), ("Medium (1600 px)", 1600), ("Large (2048 px)", 2048)]
 _MAX_CLASSES = 12            # legend entries described per layer
 _COUNT_VISIBLE_LIMIT = 50000  # count features in view up to this many (local layers only)
+TRACE_MAX_TOKENS = 3000      # answer budget with citations + Evidence lines (plain answers: 1200)
 _MARKDOWN_SYNTAX = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~=])")
 
 
@@ -112,6 +117,10 @@ def _layer_line(layer, extent, canvas_crs, include_details):
     if isinstance(layer, QgsVectorLayer):
         gtype = QgsWkbTypes.displayString(layer.wkbType()) if layer.isSpatial() else "table (no geometry)"
         parts = [f"'{layer.name()}': {gtype}, {layer.featureCount():,} features"]
+        # A QGIS filter (Layer → Filter…) changes what's drawn and counted: say what it is
+        subset = " ".join((layer.subsetString() or "").split())
+        if subset:
+            parts.append(f"filtered in QGIS: {subset[:300]}{'...' if len(subset) > 300 else ''}")
         if include_details:
             visible = _visible_count(layer, extent, canvas_crs)
             if visible is not None:
@@ -218,8 +227,9 @@ def image_extension(data):
     return ".jpg" if data[:3] == b"\xff\xd8\xff" else ".png"
 
 
-def capture_map_image(canvas, max_px=1600):
-    """Image bytes (PNG, or JPEG for busy maps) of the current view, longest side max_px."""
+def capture_map_image(canvas, max_px=1600, grid=False):
+    """Image bytes (PNG, or JPEG for busy maps) of the current view, longest side max_px.
+    With grid=True the A1-C3 reference grid is drawn on it (for citations)."""
     try:
         image = _render_view(canvas, max_px)
     except Exception as exc:  # fall back to a screenshot of the canvas widget
@@ -231,6 +241,8 @@ def capture_map_image(canvas, max_px=1600):
         if max(image.width(), image.height()) > max_px:
             image = image.scaled(max_px, max_px, Qt.AspectRatioMode.KeepAspectRatio,
                                  Qt.TransformationMode.SmoothTransformation)
+    if grid:
+        image = evidence.draw_grid(image.convertToFormat(QImage.Format.Format_ARGB32))
     return _encode_for_model(image)
 
 
@@ -290,15 +302,22 @@ class ModelListThread(QThread):
 
 
 class ExplainThread(QThread):
-    """Stream one answer. Picks a default model first if none is chosen yet."""
+    """Stream one answer. Picks a default model first if none is chosen yet.
+
+    prepare (optional) runs first and returns the messages, e.g. after reading the
+    features in view; review (optional) turns the answer into what the user sees.
+    """
     delta = pyqtSignal(str)
     model_chosen = pyqtSignal(str, str)          # endpoint name, display name
+    prepared = pyqtSignal(list)                  # messages built by prepare()
     finished_ok = pyqtSignal(str, object, float)  # text, usage, seconds
     failed = pyqtSignal(str)
 
-    def __init__(self, config, model, messages, max_tokens=1200, parent=None):
+    def __init__(self, config, model, messages, max_tokens=1200, parent=None, prepare=None, review=None):
         super().__init__(parent)
         self.config, self.model, self.messages, self.max_tokens = config, model, messages, max_tokens
+        self.prepare, self.review = prepare, review
+        self.display = None          # reviewed answer for the user (None: show the raw text)
         self._stop = False
 
     def stop(self):
@@ -317,9 +336,18 @@ class ExplainThread(QThread):
                     raise ai.ModelError("No image-capable models are available on this workspace.")
                 self.model = models[0]["name"]
                 self.model_chosen.emit(models[0]["name"], models[0]["display_name"])
+            if self.prepare:
+                self.messages = self.prepare(lambda: self._stop)
+                self.prepared.emit(self.messages)
             text, usage = ai.stream_chat(self.config["hostname"], token, self.model, self.messages,
                                          self.max_tokens, on_delta=self.delta.emit,
                                          should_stop=lambda: self._stop)
+            if self.review:
+                try:
+                    self.display = self.review(text)
+                except Exception as exc:  # checking is extra: never lose the answer over it
+                    QgsMessageLog.logMessage(f"Explain this Map: evidence check failed ({exc})",
+                                             "Databricks Connector", Qgis.MessageLevel.Warning)
             self.finished_ok.emit(text, usage, time.time() - started)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -343,6 +371,7 @@ class ExplainMapDialog(QDialog):
         self._model_thread = None
         self._models = []
         self._image = b""
+        self._plan = None             # evidence plan (citations + checks) for this map
         self._render_timer = QTimer(self)
         self._render_timer.setInterval(120)
         self._render_timer.timeout.connect(self._render)
@@ -398,6 +427,13 @@ class ExplainMapDialog(QDialog):
                                       "with the image, so the model can read the legend")
         self.details_check.setChecked(self.settings.value(f"{_SETTINGS}/details", "true") == "true")
         row.addWidget(self.details_check)
+        self.trace_check = QCheckBox("Cite evidence and check claims")
+        self.trace_check.setToolTip("For 'Explain this map', 'Patterns and outliers' and custom prompts: ask "
+                                    "the model to cite the layers, classes and grid cells behind each claim, "
+                                    "check the claims against the features in view (in QGIS), and warn when a "
+                                    "pattern depends on scale, zoom or aggregation")
+        self.trace_check.setChecked(self.settings.value(f"{_SETTINGS}/trace", "true") == "true")
+        row.addWidget(self.trace_check)
         self.size_label = QLabel("Image size:")
         row.addWidget(self.size_label)
         self.size_combo = QComboBox()
@@ -410,7 +446,8 @@ class ExplainMapDialog(QDialog):
         reset.clicked.connect(self._reset_options)
         row.addWidget(reset)
         opts.addLayout(row)
-        self._options_inner = [self.custom_prompt, self.details_check, self.size_label, self.size_combo, reset]
+        self._options_inner = [self.custom_prompt, self.details_check, self.trace_check,
+                               self.size_label, self.size_combo, reset]
         self.options_box.toggled.connect(self._on_options_toggled)
         self._on_options_toggled(False)
         root.addWidget(self.options_box)
@@ -460,6 +497,7 @@ class ExplainMapDialog(QDialog):
     def _reset_options(self):
         self.custom_prompt.clear()
         self.details_check.setChecked(True)
+        self.trace_check.setChecked(True)
         self.size_combo.setCurrentIndex(1)
 
     # -- Connection + models ----------------------------------------------
@@ -536,6 +574,7 @@ class ExplainMapDialog(QDialog):
         self.settings.setValue(f"{_SETTINGS}/preset", self.preset_combo.currentData())
         self.settings.setValue(f"{_SETTINGS}/custom_prompt", self.custom_prompt.toPlainText())
         self.settings.setValue(f"{_SETTINGS}/details", "true" if self.details_check.isChecked() else "false")
+        self.settings.setValue(f"{_SETTINGS}/trace", "true" if self.trace_check.isChecked() else "false")
         self.settings.setValue(f"{_SETTINGS}/size_index", self.size_combo.currentIndex())
 
     def explain(self):
@@ -550,18 +589,33 @@ class ExplainMapDialog(QDialog):
             return
         self._remember()
         canvas = self.iface.mapCanvas()
-        self._image = capture_map_image(canvas, self.size_combo.currentData())
+        custom = bool(self.custom_prompt.toPlainText().strip())
+        trace = self.trace_check.isChecked() and (custom or self.preset_combo.currentData() in ai.TRACE_PRESETS)
+        self._image = capture_map_image(canvas, self.size_combo.currentData(), grid=trace)
         pix = QPixmap()
         pix.loadFromData(self._image)
         self.thumb.setPixmap(pix.scaled(280, 280, Qt.AspectRatioMode.KeepAspectRatio,
                                         Qt.TransformationMode.SmoothTransformation))
         facts = collect_map_facts(canvas, self.details_check.isChecked())
         self._last_facts = facts
-        self._history = ai.build_messages(self._prompt(), facts,
-                                          base64.b64encode(self._image).decode())
+        image_b64 = base64.b64encode(self._image).decode()
         title = self.preset_combo.currentText() if not self.custom_prompt.toPlainText().strip() else "Custom prompt"
         self._transcript = f"**{title}**\n\n"
-        self._start(config)
+        if not trace:
+            self._plan = None
+            self._history = ai.build_messages(self._prompt(), facts, image_b64)
+            self._start(config)
+            return
+        # Traceable: layers and styles are read here; features in view are read in the worker
+        self._plan = evidence.EvidencePlan(canvas, self.details_check.isChecked())
+        prompt, plan = self._prompt() + "\n\n" + ai.TRACE_RULES, self._plan
+
+        def prepare(should_stop):
+            plan.snapshot(should_stop)
+            self._last_facts = facts + "\n" + plan.facts_block()
+            return ai.build_messages(prompt, self._last_facts, image_b64)
+        self._history = None
+        self._start(config, prepare=prepare)
 
     def ask_follow_up(self):
         question = self.follow_edit.text().strip()
@@ -572,11 +626,17 @@ class ExplainMapDialog(QDialog):
         self._transcript += f"\n\n---\n\n**You:** {_markdown_literal(question)}\n\n"
         self._start(self._config())
 
-    def _start(self, config):
+    def _start(self, config, prepare=None):
         self._live = ""
         self._set_busy(True)
-        self.status.setText("Thinking... (sending the map to your Databricks workspace)")
-        self._thread = ExplainThread(config, self._model(), self._history, parent=self)
+        self.status.setText("Reading the features in view..." if prepare else
+                            "Thinking... (sending the map to your Databricks workspace)")
+        # Citations and the Evidence lines need room: a cut-off answer loses its evidence
+        max_tokens = TRACE_MAX_TOKENS if self._plan else 1200
+        self._thread = ExplainThread(config, self._model(), self._history, max_tokens, parent=self, prepare=prepare,
+                                     review=(lambda text, first=prepare is not None: self._plan.review(text, first))
+                                     if self._plan else None)
+        self._thread.prepared.connect(self._on_prepared)
         self._thread.delta.connect(self._on_delta)
         self._thread.model_chosen.connect(self._on_model_chosen)
         self._thread.finished_ok.connect(self._on_done)
@@ -590,13 +650,17 @@ class ExplainMapDialog(QDialog):
             self._fill_models([[name, display]] + [p for p in self._models if p[0] != name])
         self.model_combo.setCurrentIndex(self.model_combo.findData(name))
 
+    def _on_prepared(self, messages):
+        self._history = messages
+        self.status.setText("Thinking... (sending the map to your Databricks workspace)")
+
     def _on_delta(self, piece):
         self._live += piece
 
     def _on_done(self, text, usage, seconds):
         self._render_timer.stop()
-        self._history.append({"role": "assistant", "content": text})
-        self._transcript += text
+        self._history.append({"role": "assistant", "content": text})    # the model keeps its own words
+        self._transcript += self._thread.display or text                 # the user sees the checked version
         self._live = ""
         self._render()
         tokens = (usage or {}).get("total_tokens")

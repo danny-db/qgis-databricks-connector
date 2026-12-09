@@ -27,6 +27,7 @@ New to the plugin? The **[user guide](https://danny-db.github.io/qgis-databricks
 | **Map any SQL result and keep it in your project** | **Custom Query** with **Save in project**: the query re-runs against Databricks whenever the project opens, like a PostGIS SQL layer | [Custom queries](docs/06-custom-queries.md) |
 | **Share a project safely** | Layers link to a saved connection by name, so projects carry no tokens; colleagues open them with their own sign-in | [Security and privacy](docs/10-security-and-privacy.md) |
 | **Sign in the way your organisation does** | **OAuth** (browser login / SSO) or a personal access token, on standard and **Lakehouse Real-Time** SQL warehouses | [Connect](docs/02-connect.md) |
+| **Share governed data as WMS/WFS** | **Add Databricks Map Service**: connect to a WMS/WFS service running as a Databricks App, signed in as you, in one step | [Map services](docs/13-map-services.md) |
 | **Use the QGIS you have** | One plugin for QGIS 3 (Qt5) and QGIS 4 (Qt6), on Mac and Windows | [Install](docs/01-install.md) |
 
 ## Use cases
@@ -60,6 +61,12 @@ The examples use Victorian road-crash data; swap in your own tables. Each takes 
 1. Create a connection with the Real-Time warehouse's **HTTP Path**, then click **Sign in** (OAuth) or **Test Connection**.
 2. The first time, the plugin offers to add the **Databricks SQL kernel** that Real-Time warehouses use. Click **Yes**: it takes a few seconds and no restart is needed.
 3. Everything works as on a standard warehouse: Discover Tables, the Browser panel, Custom Query and **Save in project**, live layers, Update Layer Data, Genie and Explain this Map. One OAuth sign-in covers it all.
+
+## What's new in v1.9.0
+
+- **Explain this Map knows your filters**: a filter applied in QGIS is sent with the map, so explanations say what was left out
+- **Explain this Map shows its evidence**: each hotspot or pattern cites the layer, class and grid cell behind it, and the plugin checks the claim against your features in view (Confirmed / Not supported), plus warnings when a pattern depends on scale, zoom or aggregation
+- **Add Databricks Map Service**: connect QGIS to a WMS + WFS map service running as a Databricks App ([Databricks OGC Services](https://github.com/danny-db/databricks-ogc-services)), in one step. Unity Catalog data is read as you; the sign-in renews itself and never lands in your projects
 
 ## What's new in v1.8.0
 
@@ -146,6 +153,7 @@ qgis-databricks-connector/
 │   ├── databricks_ai_core.py         # Foundation Model API calls (Explain this Map)
 │   ├── databricks_map_explain.py     # Explain this Map dialog and map capture
 │   ├── databricks_kernel.py          # Lakehouse Real-Time: kernel install + result normalising
+│   ├── databricks_map_services.py    # Add Databricks Map Service (WMS/WFS on Databricks Apps)
 │   └── icons/                        # Plugin icons
 ├── docs/                             # User guide
 ├── .github/workflows/                # GitHub Actions for releases

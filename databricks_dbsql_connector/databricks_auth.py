@@ -164,18 +164,29 @@ def _make_oauth_persistence():
                     "access_token": oauth_token.access_token,
                     "refresh_token": oauth_token.refresh_token,
                 }
-                directory = os.path.dirname(self._path)
-                if directory and not os.path.isdir(directory):
-                    os.makedirs(directory, exist_ok=True)
-                # Create the temp file 0600 from the start (no window where the
-                # refresh token is world-readable), then swap it in atomically.
-                tmp_path = self._path + ".tmp"
-                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                             stat.S_IRUSR | stat.S_IWUSR)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(data, handle)
-                _restrict_permissions(tmp_path)
-                os.replace(tmp_path, self._path)
+                self._save(data)
+
+        def forget(self, hostname):
+            """Drop one host's saved sign-in (e.g. its refresh token no longer works)."""
+            with _persistence_lock:
+                data = self._load_all()
+                if data.pop(hostname, None) is not None:
+                    self._save(data)
+
+        def _save(self, data):
+            """Write the cache atomically, readable by this user only (call under the lock)."""
+            directory = os.path.dirname(self._path)
+            if directory and not os.path.isdir(directory):
+                os.makedirs(directory, exist_ok=True)
+            # Create the temp file 0600 from the start (no window where the
+            # refresh token is world-readable), then swap it in atomically.
+            tmp_path = self._path + ".tmp"
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                         stat.S_IRUSR | stat.S_IWUSR)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            _restrict_permissions(tmp_path)
+            os.replace(tmp_path, self._path)
 
         def read(self, hostname):
             with _persistence_lock:
@@ -374,6 +385,7 @@ def _interactive_oauth(hostname):
     if persistence is None:
         return None
     _ensure_oauth_scopes()
+    _drop_dead_sign_in(hostname, persistence)
     try:
         from databricks.sql.auth import auth as _dbsql_auth
         from databricks.sql.auth.authenticators import DatabricksOAuthProvider
@@ -397,6 +409,29 @@ def _interactive_oauth(hostname):
     except Exception as exc:
         logger.warning("OAuth sign-in failed: %s", exc)
         return None
+
+
+def _drop_dead_sign_in(hostname, persistence):
+    """If the saved sign-in has expired and can't be renewed, forget it.
+
+    The connector only ever refreshes a saved token and never falls back to the
+    browser, so a refresh token that stopped working (for example after a couple
+    of weeks unused) would make every Sign in fail. Forgetting it lets the
+    browser sign-in run again. A token that is still valid, or renews, is kept.
+    """
+    try:
+        cached = persistence.read(_cache_key(hostname))
+        if cached is None or not cached.access_token:
+            return
+        seconds_left = _jwt_seconds_until_expiry(cached.access_token)
+        if seconds_left is not None and seconds_left > 60:
+            return
+        if cached.refresh_token and _refresh_access_token(hostname, persistence, cached.refresh_token):
+            return
+        logger.info("Saved OAuth sign-in has expired and can't be renewed; signing in again")
+        persistence.forget(_cache_key(hostname))
+    except Exception as exc:  # never block a sign-in over the check itself
+        logger.info("Could not check the saved OAuth sign-in: %s", exc)
 
 
 def get_bearer_token(hostname, http_path, access_token=None, auth_method=AUTH_PAT):

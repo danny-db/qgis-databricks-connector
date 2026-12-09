@@ -1,7 +1,7 @@
 # User guide site (GitHub Pages). Source: the Markdown pages in docs/.
 # Build locally:  pip install "mkdocs<2" "mkdocs-material>=9.5,<10" mdx-truly-sane-lists && mkdocs serve
 site_name: Databricks DBSQL Connector for QGIS
-site_description: Load Databricks data into QGIS, keep SQL layers live in your projects, ask Genie, and explain maps with frontier models on Databricks.
+site_description: Load Databricks data into QGIS, keep SQL layers live in your projects, ask Genie, explain maps with frontier models on Databricks, and share governed data as WMS/WFS.
 site_url: https://danny-db.github.io/qgis-databricks-connector/
 repo_url: https://github.com/danny-db/qgis-databricks-connector
 repo_name: danny-db/qgis-databricks-connector
@@ -81,7 +81,8 @@ nav:
       - Genie Agent: 07-genie-agent.md
       - Genie One: 08-genie-one.md
       - Explain this Map: 12-explain-this-map.md
-  - Security:
+  - Sharing and security:
+      - Map services (WMS + WFS): 13-map-services.md
       - Security and privacy: 10-security-and-privacy.md
   - Help:
       - Troubleshooting: 11-troubleshooting.md

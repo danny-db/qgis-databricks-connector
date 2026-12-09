@@ -59,6 +59,73 @@ def preset_prompt(preset_id):
 
 
 # ---------------------------------------------------------------------------
+# Traceable answers: citations + an Evidence section the plugin can check
+# ---------------------------------------------------------------------------
+
+# Presets whose answers make claims worth citing (captions and report prose stay clean)
+TRACE_PRESETS = {"explain", "patterns"}
+
+TRACE_RULES = (
+    "Traceability: the map facts label each layer [L1], [L2]..., each style class [L1.c1]..., each "
+    "warning [W1]..., the extent [E] and the scale [S]; a 3 x 3 grid is drawn on the image (A1 "
+    "north-west to C3 south-east). End every sentence that states a pattern, hotspot, cluster, "
+    "gradient, gap or outlier with the IDs it rests on in square brackets, e.g. [L1.c6][B2]. Use only "
+    "IDs from the facts. If a warning affects a claim, say so and cite it.\n"
+    "Finish with a section '## Evidence' holding one JSON object per line, one per claim:\n"
+    '{"claim": "<short>", "type": "concentration|overlap|gradient|gap|outlier|other", '
+    '"layers": ["L1"], "classes": ["L1.c6"], "cells": ["B2"]}\n'
+    "Use type \"overlap\" when one layer's features sit in or on another layer's classes. "
+    "The Evidence section is read by software: JSON lines only, no prose."
+)
+
+_CITATION = re.compile(r"\[((?:L\d+(?:\.c\d+)?|W\d+|[ABC][123]|E|S))\]")
+_EVIDENCE_HEADING = re.compile(r"^#{1,4}\s*Evidence\s*$", re.M | re.I)
+
+
+def find_citations(text):
+    """Citation IDs in the order they appear, e.g. ['L1.c6', 'B2']."""
+    return _CITATION.findall(text or "")
+
+
+def strip_invalid_citations(text, valid_ids):
+    """Drop citations that don't match a real map fact. Returns (text, removed IDs)."""
+    removed = []
+
+    def keep(match):
+        if match.group(1) in valid_ids:
+            return match.group(0)
+        removed.append(match.group(1))
+        return ""
+    return _CITATION.sub(keep, text or ""), removed
+
+
+def split_evidence(text):
+    """Split an answer into (body, claims). Claims are dicts parsed from the JSON
+    lines under '## Evidence'; a line that isn't valid JSON becomes {'raw': line}."""
+    match = None
+    for match in _EVIDENCE_HEADING.finditer(text or ""):
+        pass                                   # the last Evidence heading wins
+    if match is None:
+        return text or "", []
+    body, tail = text[:match.start()].rstrip(), text[match.end():]
+    claims = []
+    for line in tail.splitlines():
+        line = line.strip().strip("`").strip().rstrip(",")
+        if not line or line.lower() in ("json", "jsonl"):
+            continue
+        if not line.startswith("{"):
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            claims.append({"raw": line})
+            continue
+        if isinstance(item, dict):
+            claims.append(item)
+    return body, claims
+
+
+# ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
 

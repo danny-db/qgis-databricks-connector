@@ -24,6 +24,7 @@ Load spatial data from Databricks into QGIS, keep SQL queries live in your proje
 | [Genie One](08-genie-one.md) | Ask questions across your whole workspace; add results to the map |
 | [Basemaps and styling](09-basemaps-and-styling.md) | Add an OpenStreetMap or Esri basemap and style your layers |
 | [**Explain this Map**](12-explain-this-map.md) | One click: a frontier model on your Databricks workspace explains the map, with no API key |
+| [**Databricks map services (WMS + WFS)**](13-map-services.md) | Add a WMS/WFS service running as a Databricks App, signed in as you, in one step |
 
 ## Reference
 
@@ -49,3 +50,4 @@ Load spatial data from Databricks into QGIS, keep SQL queries live in your proje
 - A Databricks SQL warehouse (serverless recommended) with Unity Catalog.
 - Tables with `GEOMETRY` or `GEOGRAPHY` columns, or queries that build geometry, e.g. `ST_POINT(longitude, latitude, 4326)`.
 - For Genie: access to a Genie Agent (Genie Agent dialog) or to Genie One (Genie One dialog).
+
