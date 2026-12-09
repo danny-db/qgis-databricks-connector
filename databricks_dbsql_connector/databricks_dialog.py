@@ -148,22 +148,26 @@ class TableDiscoveryThread(QThread):
             )
 
             with connection.cursor() as cursor:
-                # Query to find tables with spatial columns
+                # Query to find tables with spatial columns. Each table's first column
+                # comes back too, and nothing is sorted on the server: a scan that
+                # returns no rows for 5 minutes (a large workspace on a Lakehouse
+                # Real-Time warehouse) is stopped as idle, so rows must keep flowing.
                 query = """
-                SELECT 
+                SELECT
                     table_catalog,
                     table_schema,
                     table_name,
                     column_name,
                     data_type
-                FROM system.information_schema.columns 
-                WHERE data_type IN ('GEOGRAPHY', 'GEOMETRY')
-                ORDER BY table_catalog, table_schema, table_name
+                FROM system.information_schema.columns
+                WHERE data_type IN ('GEOGRAPHY', 'GEOMETRY') OR ordinal_position = 1
                 """
-                
+
                 cursor.execute(query)
-                results = cursor.fetchall()
-                
+                results = sorted(
+                    (r for r in cursor.fetchall() if r[4] in ('GEOGRAPHY', 'GEOMETRY')),
+                    key=lambda r: (r[0] or '', r[1] or '', r[2] or ''))
+
                 for row in results:
                     tables.append({
                         'catalog': row[0] or '',
@@ -1361,7 +1365,7 @@ import sys
             return
 
         # Show progress dialog
-        self.progress_dialog = QProgressDialog("Discovering spatial tables...", "Cancel", 0, 0, self)
+        self.progress_dialog = QProgressDialog("Discovering spatial tables... (this can take a few minutes on large workspaces)", "Cancel", 0, 0, self)
         self.progress_dialog.setWindowModality(Qt.WindowModality.WindowModal)
         self.progress_dialog.show()
 
