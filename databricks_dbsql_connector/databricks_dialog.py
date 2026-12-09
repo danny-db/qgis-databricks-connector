@@ -1406,7 +1406,10 @@ import sys
             # A failed search is not an empty database: say what went wrong
             QMessageBox.warning(self, "Discover Tables",
                                 f"Couldn't search for spatial tables:\n\n{error[:500]}\n\n"
-                                "You can still browse tables in the Browser panel or use Custom Query.")
+                                "The search reads every table in the workspace. On a Lakehouse Real-Time "
+                                "warehouse in a large workspace it can take several minutes and may not "
+                                "finish. The Custom Query table tree and the Browser panel load one level "
+                                "at a time and find the same tables quickly.")
         else:
             QMessageBox.information(self, "Discovery Complete", 
                                   "No spatial tables found in the database.")

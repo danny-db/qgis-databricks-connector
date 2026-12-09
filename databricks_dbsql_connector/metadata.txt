@@ -76,8 +76,9 @@ changelog=1.9.0 - Databricks map services (WMS + WFS)
     - Improved: the Genie Agent picker lists every agent (more than 20 now show)
     - Improved: the Custom Query table tree loads as you expand it (a few seconds per
       level instead of reading every column up front)
-    - Improved: Discover Tables works on Lakehouse Real-Time warehouses in large
-      workspaces; a search that can't load says why
+    - Improved: Discover Tables on Lakehouse Real-Time warehouses in large workspaces:
+      the search keeps going instead of stopping early, and if it can't finish it says why
+      and points to the Custom Query table tree and the Browser panel
 
     1.8.1 - Room for longer questions
     - Improved: the Genie Agent and Genie One Question box and the Explain this Map

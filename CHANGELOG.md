@@ -18,7 +18,7 @@ What changed in each release of the QGIS Databricks DBSQL Connector, newest firs
 ### Genie and finding tables
 - **Every Genie Agent in the picker**: workspaces with more than 20 Genie Agents now see all of them (the list follows every page)
 - **Custom Query table tree loads as you expand it**: catalogs first, then schemas, tables and columns, each in a few seconds, instead of reading every column of every table up front (about a minute on a large workspace, and several minutes on Lakehouse Real-Time warehouses)
-- **Discover Tables on Lakehouse Real-Time warehouses**: now finds your spatial tables on large workspaces, where the search could stop early and come back empty
+- **Discover Tables on Lakehouse Real-Time warehouses**: the search no longer stops after 5 minutes without results on large workspaces. It reads every table, so it can still take several minutes there; if it can't finish, it says so and points to the Custom Query table tree and the Browser panel, which are quick
 - **Clearer messages**: if a search for spatial tables or the Custom Query table tree can't load, you see why, instead of *"No spatial tables found"*
 
 ### Sign-in
