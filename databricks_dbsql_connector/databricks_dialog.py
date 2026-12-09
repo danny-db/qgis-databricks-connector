@@ -1393,10 +1393,16 @@ import sys
             self.tables_widget.setItem(i, 4, QTableWidgetItem(table['geometry_column']))
             self.tables_widget.setItem(i, 5, QTableWidgetItem(table['geometry_type']))
         
+        error = getattr(self.discovery_thread, "error", "")
         if tables:
             self.add_layers_btn.setEnabled(True)
-            QMessageBox.information(self, "Discovery Complete", 
+            QMessageBox.information(self, "Discovery Complete",
                                   f"Found {len(tables)} spatial table(s).")
+        elif error:
+            # A failed search is not an empty database: say what went wrong
+            QMessageBox.warning(self, "Discover Tables",
+                                f"Couldn't search for spatial tables:\n\n{error[:500]}\n\n"
+                                "You can still browse tables in the Browser panel or use Custom Query.")
         else:
             QMessageBox.information(self, "Discovery Complete", 
                                   "No spatial tables found in the database.")
