@@ -99,8 +99,6 @@ def _strip_srid_from_wkt(wkt_str):
 
 
 # Column names that commonly hold geometry data.
-_MAX_SPACE_PAGES = 50      # Genie Agents listed: up to 50 pages of 100
-
 _GEOM_COL_NAMES = frozenset([
     'geometry', 'geom', 'wkt', 'geography', 'shape',
     'location', 'point', 'polygon',
@@ -183,6 +181,9 @@ def auto_chart(columns, rows):
 # ---------------------------------------------------------------------------
 # QThread: fetch available Genie Spaces
 # ---------------------------------------------------------------------------
+
+_MAX_SPACE_PAGES = 50      # Genie Agents listed: up to 50 pages of 100
+
 
 class GenieSpaceListThread(QThread):
     """Fetch the list of Genie Spaces the user can access."""

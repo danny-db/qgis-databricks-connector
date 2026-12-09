@@ -100,28 +100,30 @@ def strip_invalid_citations(text, valid_ids):
 
 
 def split_evidence(text):
-    """Split an answer into (body, claims). Claims are dicts parsed from the JSON
-    lines under '## Evidence'; a line that isn't valid JSON becomes {'raw': line}."""
-    match = None
-    for match in _EVIDENCE_HEADING.finditer(text or ""):
-        pass                                   # the last Evidence heading wins
-    if match is None:
+    """Split an answer into (body, claims). Claims are the JSON objects under the last
+    '## Evidence' heading: one per line, pretty-printed or in an array, fenced or not.
+    Something that starts like an object but isn't valid JSON becomes {'raw': line}."""
+    headings = list(_EVIDENCE_HEADING.finditer(text or ""))
+    if not headings:
         return text or "", []
-    body, tail = text[:match.start()].rstrip(), text[match.end():]
-    claims = []
-    for line in tail.splitlines():
-        line = line.strip().strip("`").strip().rstrip(",")
-        if not line or line.lower() in ("json", "jsonl"):
-            continue
-        if not line.startswith("{"):
-            continue
+    last = headings[-1]
+    body, tail = text[:last.start()].rstrip(), text[last.end():]
+    decoder, claims, pos = json.JSONDecoder(), [], 0
+    while True:
+        starts = [i for i in (tail.find("{", pos), tail.find("[", pos)) if i >= 0]
+        if not starts:
+            break
+        pos = min(starts)
         try:
-            item = json.loads(line)
+            item, end = decoder.raw_decode(tail, pos)
         except ValueError:
-            claims.append({"raw": line})
+            line_end = tail.find("\n", pos)
+            line_end = len(tail) if line_end < 0 else line_end
+            claims.append({"raw": tail[pos:line_end].strip().rstrip(",").strip("`")})
+            pos = line_end
             continue
-        if isinstance(item, dict):
-            claims.append(item)
+        claims.extend(x for x in (item if isinstance(item, list) else [item]) if isinstance(x, dict))
+        pos = end
     return body, claims
 
 

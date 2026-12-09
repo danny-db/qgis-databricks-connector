@@ -13,6 +13,7 @@ plugin:
 Layers added from the connections are ordinary QGIS WMS/WFS layers.
 """
 
+import hashlib
 import json
 import urllib.parse
 import urllib.request
@@ -24,8 +25,8 @@ from qgis.PyQt.QtWidgets import (
     QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout,
 )
 from qgis.core import (
-    Qgis, QgsApplication, QgsAuthMethodConfig, QgsMessageLog, QgsProject, QgsRasterLayer,
-    QgsSettingsTree, QgsVectorLayer,
+    Qgis, QgsApplication, QgsAuthMethodConfig, QgsDataSourceUri, QgsMessageLog, QgsProject,
+    QgsRasterLayer, QgsSettingsTree, QgsVectorLayer,
 )
 
 from .databricks_auth import (
@@ -66,16 +67,17 @@ def _rest(url, token, data=None, timeout=30):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def workspace_token(config):
-    """A token for workspace REST calls: the OAuth access token, or the PAT."""
+def workspace_token(config, interactive=True):
+    """A token for workspace REST calls: the OAuth access token, or the PAT.
+    With interactive=False (background refresh) it never opens the browser sign-in."""
     if normalise_auth_method(config.get("auth_method")) == AUTH_OAUTH_U2M:
-        return get_bearer_token(config["hostname"], None, auth_method=AUTH_OAUTH_U2M) or \
-            ensure_oauth_sign_in(config["hostname"])
+        token = get_bearer_token(config["hostname"], None, auth_method=AUTH_OAUTH_U2M)
+        return token or (ensure_oauth_sign_in(config["hostname"]) if interactive else None)
     return config.get("access_token")
 
 
 def list_apps(config):
-    """[(name, url, description)] for the Databricks apps on the workspace (running ones first)."""
+    """[(name, url, description, state)] for the Databricks apps on the workspace (running ones first)."""
     token = workspace_token(config)
     apps, page = [], None
     while True:
@@ -96,7 +98,7 @@ class OAuthRequired(Exception):
     """Databricks Apps accept OAuth tokens only (not personal access tokens)."""
 
 
-def app_token(config, app_name):
+def app_token(config, app_name, interactive=True):
     """A token the Databricks Apps gateway accepts: the user's OAuth token.
 
     Databricks Apps don't accept personal access tokens, and a user's PAT can't
@@ -106,7 +108,7 @@ def app_token(config, app_name):
         raise OAuthRequired("Databricks Apps need an OAuth sign-in. Pick a connection that uses "
                             "'OAuth (browser login / SSO)', or switch this one to OAuth in "
                             "Connect to Databricks SQL and click Sign in.")
-    return workspace_token(config)
+    return workspace_token(config, interactive)
 
 
 # ---------------------------------------------------------------------------
@@ -119,11 +121,28 @@ def ensure_master_password():
     return am.masterPasswordIsSet() or am.setMasterPassword(True)
 
 
-def upsert_authcfg(service_name, token, authcfg_id=None):
-    """Create or update the API Header config holding 'Authorization: Bearer <token>'."""
+def stable_authcfg_id(app_url):
+    """The auth config ID for an app: derived from its URL, so a colleague who adds the
+    same map service gets the same ID and a shared project's layers find their sign-in."""
+    digest = int(hashlib.sha256(app_url.rstrip("/").lower().encode("utf-8")).hexdigest(), 16)
+    alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+    tail = "".join(alphabet[(digest >> (6 * i)) % 36] for i in range(5))
+    return "db" + tail
+
+
+def upsert_authcfg(service_name, token, authcfg_id=None, new_id=None):
+    """Create or update the API Header config holding 'Authorization: Bearer <token>'.
+    A new config takes new_id when it is free (see stable_authcfg_id)."""
     am = QgsApplication.authManager()
     cfg = QgsAuthMethodConfig()
-    if authcfg_id and am.loadAuthenticationConfig(authcfg_id, cfg, True) and cfg.method() == "APIHeader":
+    for existing in (authcfg_id, new_id):
+        if existing and am.loadAuthenticationConfig(existing, cfg, True) and cfg.method() == "APIHeader" \
+                and cfg.name().startswith("Databricks map service"):
+            authcfg_id = existing
+            break
+    else:
+        authcfg_id = None
+    if authcfg_id:
         if cfg.config("Authorization") == f"Bearer {token}":
             return authcfg_id
         cfg.setConfig("Authorization", f"Bearer {token}")
@@ -132,6 +151,8 @@ def upsert_authcfg(service_name, token, authcfg_id=None):
     cfg = QgsAuthMethodConfig("APIHeader")
     cfg.setName(f"Databricks map service: {service_name}")
     cfg.setConfig("Authorization", f"Bearer {token}")
+    if new_id and am.configIdUnique(new_id):
+        cfg.setId(new_id)
     result = am.storeAuthenticationConfig(cfg)
     ok = result[0] if isinstance(result, tuple) else result
     if not ok:
@@ -170,6 +191,8 @@ def registered_services():
 
 def add_map_service(conn_name, app_name, app_url, connection):
     """Sign in, store the token, create the WMS/WFS connections. Returns the authcfg ID."""
+    if any(c in conn_name for c in "/\\"):
+        raise ValueError("The connection name can't contain / or \\")
     config = connection_config(connection)
     if not config.get("hostname"):
         raise ValueError(f"Saved connection '{connection}' was not found")
@@ -177,27 +200,50 @@ def add_map_service(conn_name, app_name, app_url, connection):
     if not ensure_master_password():
         raise RuntimeError("QGIS needs its master password to store the sign-in")
     previous = registered_services().get(conn_name, {}).get("authcfg") or None
-    authcfg_id = upsert_authcfg(conn_name, token, previous)
+    authcfg_id = upsert_authcfg(conn_name, token, previous, stable_authcfg_id(app_url))
     register_connections(conn_name, app_url, authcfg_id)
     remember_service(conn_name, app_name, app_url, connection, authcfg_id)
     return authcfg_id
 
 
-def refresh_tokens():
-    """Renew every registered service's token (cheap: the cached token is reused until near expiry)."""
-    changed = 0
-    for conn_name, svc in registered_services().items():
+def fetch_tokens(services):
+    """{service name: token} for services whose saved sign-in still works. Network only,
+    so it runs on a worker thread; never opens the browser sign-in."""
+    tokens = {}
+    for conn_name, svc in services.items():
         try:
             config = connection_config(svc["connection"])
-            if not config.get("hostname") or not QgsApplication.authManager().masterPasswordIsSet():
-                continue
-            before = svc["authcfg"]
-            token = app_token(config, svc["app_name"])
-            if upsert_authcfg(conn_name, token, before) == before:
-                changed += 1
+            token = config.get("hostname") and app_token(config, svc["app_name"], interactive=False)
+            if token:
+                tokens[conn_name] = token
+            else:
+                _log(f"Map service '{conn_name}': sign in again (Plugins > Databricks > Connect)",
+                     Qgis.MessageLevel.Warning)
         except Exception as exc:  # keep QGIS quiet; the next request shows a clear error
             _log(f"Map service '{conn_name}': token refresh failed ({exc})", Qgis.MessageLevel.Warning)
-    return changed
+    return tokens
+
+
+def apply_tokens(tokens):
+    """Write fetched tokens to the QGIS auth database (GUI thread). A config that was
+    deleted is created again and the WMS/WFS connections are pointed at it."""
+    if not QgsApplication.authManager().masterPasswordIsSet():
+        return 0
+    services = registered_services()
+    for conn_name, token in tokens.items():
+        svc = services.get(conn_name)
+        if not svc:
+            continue
+        authcfg_id = upsert_authcfg(conn_name, token, svc["authcfg"] or None, stable_authcfg_id(svc["app_url"]))
+        if authcfg_id != svc["authcfg"]:
+            register_connections(conn_name, svc["app_url"], authcfg_id)
+            remember_service(conn_name, svc["app_name"], svc["app_url"], svc["connection"], authcfg_id)
+    return len(tokens)
+
+
+def refresh_tokens():
+    """Renew every registered service's token now, on this thread (tests and scripts)."""
+    return apply_tokens(fetch_tokens(registered_services()))
 
 
 # ---------------------------------------------------------------------------
@@ -233,13 +279,19 @@ def service_layers(app_url, token):
 
 
 def make_layer(kind, name, title, app_url, authcfg_id):
+    uri = QgsDataSourceUri()
+    uri.setAuthConfigId(authcfg_id)
     if kind == "WMS":
-        uri = (f"authcfg={authcfg_id}&contextualWMSLegend=0&crs=EPSG:4326&dpiMode=7&format=image/png"
-               f"&layers={name}&styles=&tilePixelRatio=0&url={app_url}/wms")
-        return QgsRasterLayer(uri, title, "wms")
-    uri = (f"authcfg='{authcfg_id}' pagingEnabled='default' preferCoordinatesForWfsT11='false' "
-           f"restrictToRequestBBOX='1' srsname='EPSG:4326' typename='{name}' url='{app_url}/wfs' version='2.0.0'")
-    return QgsVectorLayer(uri, title, "WFS")
+        for key, value in (("contextualWMSLegend", "0"), ("crs", "EPSG:4326"), ("dpiMode", "7"),
+                           ("format", "image/png"), ("layers", name), ("styles", ""),
+                           ("tilePixelRatio", "0"), ("url", f"{app_url}/wms")):
+            uri.setParam(key, value)
+        return QgsRasterLayer(bytes(uri.encodedUri()).decode("utf-8"), title, "wms")
+    for key, value in (("pagingEnabled", "default"), ("preferCoordinatesForWfsT11", "false"),
+                       ("restrictToRequestBBOX", "1"), ("srsname", "EPSG:4326"), ("typename", name),
+                       ("url", f"{app_url}/wfs"), ("version", "2.0.0")):
+        uri.setParam(key, value)
+    return QgsVectorLayer(uri.uri(False), title, "WFS")
 
 
 # ---------------------------------------------------------------------------
@@ -407,17 +459,35 @@ class MapServiceDialog(QDialog):
 
 
 class TokenRefresher:
-    """Keeps every registered map service's token fresh while QGIS runs."""
+    """Keeps every registered map service's token fresh while QGIS runs.
+
+    Tokens are fetched on a worker thread and written to the auth database on the
+    GUI thread. A refresh also runs when the QGIS auth database is unlocked, so a
+    project opened after a restart doesn't load its layers with yesterday's token.
+    """
 
     def __init__(self):
         self.timer = QTimer()
         self.timer.setInterval(REFRESH_INTERVAL_MS)
-        self.timer.timeout.connect(refresh_tokens)
+        self.timer.timeout.connect(self.refresh)
+        self._worker = None
+        QgsApplication.authManager().masterPasswordVerified.connect(
+            lambda ok: self.refresh() if ok else None)
 
     def start(self):
         if registered_services():
-            QTimer.singleShot(3000, refresh_tokens)   # soon after QGIS starts: tokens from last session expired
+            QTimer.singleShot(3000, self.refresh)   # soon after QGIS starts: tokens from last session expired
         self.timer.start()
+
+    def refresh(self):
+        services = registered_services()
+        if not services or (self._worker is not None and self._worker.isRunning()):
+            return
+        self._worker = _Worker(fetch_tokens, services)
+        self._worker.done.connect(apply_tokens)
+        self._worker.start()
 
     def stop(self):
         self.timer.stop()
+        if self._worker is not None:
+            self._worker.wait(5000)

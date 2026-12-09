@@ -41,7 +41,8 @@ _CONNECTIONS = "DatabricksConnector/Connections"
 IMAGE_SIZES = [("Small (1024 px)", 1024), ("Medium (1600 px)", 1600), ("Large (2048 px)", 2048)]
 _MAX_CLASSES = 12            # legend entries described per layer
 _COUNT_VISIBLE_LIMIT = 50000  # count features in view up to this many (local layers only)
-TRACE_MAX_TOKENS = 3000      # answer budget with citations + Evidence lines (plain answers: 1200)
+PLAIN_MAX_TOKENS = 1200      # answer budget for a plain explanation
+TRACE_MAX_TOKENS = 3000      # with citations and Evidence lines
 _MARKDOWN_SYNTAX = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>~=])")
 
 
@@ -313,7 +314,7 @@ class ExplainThread(QThread):
     finished_ok = pyqtSignal(str, object, float)  # text, usage, seconds
     failed = pyqtSignal(str)
 
-    def __init__(self, config, model, messages, max_tokens=1200, parent=None, prepare=None, review=None):
+    def __init__(self, config, model, messages, max_tokens=PLAIN_MAX_TOKENS, parent=None, prepare=None, review=None):
         super().__init__(parent)
         self.config, self.model, self.messages, self.max_tokens = config, model, messages, max_tokens
         self.prepare, self.review = prepare, review
@@ -632,7 +633,7 @@ class ExplainMapDialog(QDialog):
         self.status.setText("Reading the features in view..." if prepare else
                             "Thinking... (sending the map to your Databricks workspace)")
         # Citations and the Evidence lines need room: a cut-off answer loses its evidence
-        max_tokens = TRACE_MAX_TOKENS if self._plan else 1200
+        max_tokens = TRACE_MAX_TOKENS if self._plan else PLAIN_MAX_TOKENS
         self._thread = ExplainThread(config, self._model(), self._history, max_tokens, parent=self, prepare=prepare,
                                      review=(lambda text, first=prepare is not None: self._plan.review(text, first))
                                      if self._plan else None)

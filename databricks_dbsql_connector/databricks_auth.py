@@ -26,6 +26,7 @@ import os
 import re
 import stat
 import threading
+import urllib.error
 
 # Authentication method identifiers (stored in QSettings and layer properties).
 AUTH_PAT = "pat"
@@ -303,33 +304,39 @@ def _refresh_access_token(hostname, persistence, refresh_token):
     """Exchange the cached refresh token for a new access token now, via the
     workspace's OAuth token endpoint, and persist the new pair. Returns the
     access token, or None (the caller then falls back to a connector refresh)."""
-    host = _clean_host(hostname)
-    if not host:
-        return None
     try:
-        import urllib.parse
-        import urllib.request
-        from databricks.sql.experimental.oauth_persistence import OAuthToken
-
-        body = urllib.parse.urlencode({
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-            "client_id": _OAUTH_CLIENT_ID,
-        }).encode("utf-8")
-        request = urllib.request.Request(
-            f"https://{host}/oidc/v1/token", data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
-        with urllib.request.urlopen(request, timeout=30) as resp:  # nosec B310 - fixed https URL on the workspace host
-            data = json.loads(resp.read().decode("utf-8"))
-        access = data.get("access_token")
-        if not access:
-            return None
-        persistence.persist(_cache_key(hostname),
-                            OAuthToken(access, data.get("refresh_token") or refresh_token))
-        return access
+        return _renew(hostname, persistence, refresh_token)
     except Exception as exc:
         logger.info("Early OAuth refresh failed, falling back to the connector: %s", exc)
         return None
+
+
+def _renew(hostname, persistence, refresh_token):
+    """The refresh-token exchange itself. Raises urllib errors: an HTTPError 400/401
+    means the workspace rejected the refresh token; anything else is a network problem."""
+    host = _clean_host(hostname)
+    if not host:
+        return None
+    import urllib.parse
+    import urllib.request
+    from databricks.sql.experimental.oauth_persistence import OAuthToken
+
+    body = urllib.parse.urlencode({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": _OAUTH_CLIENT_ID,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"https://{host}/oidc/v1/token", data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+    with urllib.request.urlopen(request, timeout=30) as resp:  # nosec B310 - fixed https URL on the workspace host
+        data = json.loads(resp.read().decode("utf-8"))
+    access = data.get("access_token")
+    if not access:
+        return None
+    persistence.persist(_cache_key(hostname),
+                        OAuthToken(access, data.get("refresh_token") or refresh_token))
+    return access
 
 
 def _clean_host(hostname):
@@ -426,8 +433,15 @@ def _drop_dead_sign_in(hostname, persistence):
         seconds_left = _jwt_seconds_until_expiry(cached.access_token)
         if seconds_left is not None and seconds_left > 60:
             return
-        if cached.refresh_token and _refresh_access_token(hostname, persistence, cached.refresh_token):
-            return
+        if cached.refresh_token:
+            try:
+                if _renew(hostname, persistence, cached.refresh_token):
+                    return
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (400, 401):
+                    return            # the workspace had a problem: the sign-in may still be good
+            except Exception:
+                return                # offline or VPN down: keep the sign-in for when it's back
         logger.info("Saved OAuth sign-in has expired and can't be renewed; signing in again")
         persistence.forget(_cache_key(hostname))
     except Exception as exc:  # never block a sign-in over the check itself

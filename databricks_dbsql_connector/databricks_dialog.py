@@ -1901,6 +1901,9 @@ _TREE_LEVELS = {
 }
 
 
+_TREE_THREADS_RUNNING = set()   # a QThread destroyed while it runs aborts QGIS: hold each until done
+
+
 class DatabaseStructureThread(QThread):
     """Load the children of one Custom Query tree item (catalogs when ``parent`` is None).
 
@@ -2863,6 +2866,7 @@ class DatabricksQueryDialog(QDialog):
         self.db_tree.itemDoubleClicked.connect(self.on_tree_item_double_clicked)
         self.db_tree.itemExpanded.connect(self.on_tree_item_expanded)
         self._tree_threads = {}
+        self._tree_generation = 0
         db_layout.addWidget(self.db_tree)
         
         # Loading label
@@ -3189,6 +3193,7 @@ class DatabricksQueryDialog(QDialog):
                                "databricks-sql-connector is not installed.")
             return
         self.db_tree.clear()
+        self._tree_generation += 1                # results for the old tree are ignored
         self._tree_threads = {}
         self.db_loading_label.setText("Loading catalogs...")
         self.refresh_db_btn.setEnabled(False)
@@ -3198,13 +3203,18 @@ class DatabricksQueryDialog(QDialog):
         """Load one item's children in the background (the catalogs when item is None)."""
         data = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
         thread = DatabaseStructureThread(self.connection_config, data)
-        key = id(thread)
-        self._tree_threads[key] = thread          # keep a reference until it finishes
-        thread.finished.connect(lambda children, it=item, k=key: self._on_tree_children(it, k, children))
+        key, generation = id(thread), self._tree_generation
+        self._tree_threads[key] = thread
+        _TREE_THREADS_RUNNING.add(thread)
+        thread.finished.connect(lambda *_: (thread.wait(), _TREE_THREADS_RUNNING.discard(thread)))
+        thread.finished.connect(lambda children, it=item, k=key, g=generation:
+                                self._on_tree_children(it, k, children, g))
         thread.start()
 
-    def _on_tree_children(self, item, key, children):
+    def _on_tree_children(self, item, key, children, generation):
         thread = self._tree_threads.pop(key, None)
+        if generation != self._tree_generation:
+            return                                # the tree was refreshed: this item is gone
         error = getattr(thread, "error", "")
         if item is None:
             self.refresh_db_btn.setEnabled(True)

@@ -21,8 +21,8 @@ import re
 
 from qgis.PyQt.QtGui import QColor, QFont, QPainter, QPen
 from qgis.core import (
-    QgsCoordinateTransform, QgsFeatureRequest, QgsGeometry, QgsPointXY, QgsProject,
-    QgsRectangle, QgsSpatialIndex, QgsVectorLayer, QgsVectorLayerFeatureSource, QgsWkbTypes,
+    QgsCoordinateTransform, QgsFeatureRequest, QgsGeometry, QgsMapToPixel, QgsPointXY, QgsProject,
+    QgsSpatialIndex, QgsVectorLayer, QgsVectorLayerFeatureSource, QgsWkbTypes,
 )
 
 from . import databricks_ai_core as ai
@@ -77,7 +77,13 @@ class EvidencePlan:
     def __init__(self, canvas, include_details=True):
         settings = canvas.mapSettings()
         self.crs = settings.destinationCrs()
-        self.extent = QgsRectangle(canvas.extent())
+        # The view as drawn (rotated maps included) and how map points land on the image,
+        # so grid cells are judged on the same picture the model sees
+        corners = [QgsPointXY(c) for c in settings.visiblePolygon()]
+        self.view = QgsGeometry.fromPolygonXY([corners + corners[:1]])   # closed, or it's a line
+        self.extent = self.view.boundingBox()
+        self._to_pixel = QgsMapToPixel(settings.mapToPixel())
+        self._size = (settings.outputSize().width(), settings.outputSize().height())
         self.scale = canvas.scale()
         self.include_details = include_details
         self.layers = []
@@ -148,7 +154,7 @@ class EvidencePlan:
             request.setSubsetOfAttributes([entry["field"]], entry["source"].fields())
         else:
             request.setNoAttributes()
-        view = QgsGeometry.fromRect(self.extent)
+        view = self.view
         features = []
         for feat in entry["source"].getFeatures(request):
             geom = QgsGeometry(feat.geometry())
@@ -249,11 +255,14 @@ class EvidencePlan:
 
     # -- checking the answer ------------------------------------------------
 
-    def _cell_rect(self, cell):
-        i, j = GRID_COLS.index(cell[0]), GRID_ROWS.index(cell[1])
-        w, h = self.extent.width() / 3, self.extent.height() / 3
-        return QgsRectangle(self.extent.xMinimum() + i * w, self.extent.yMaximum() - (j + 1) * h,
-                            self.extent.xMinimum() + (i + 1) * w, self.extent.yMaximum() - j * h)
+    def _cell_of(self, point):
+        """The grid cell (A1..C3) a map point is drawn in, or None if it is off the image."""
+        px = self._to_pixel.transform(QgsPointXY(point))
+        width, height = self._size
+        if width <= 0 or height <= 0:
+            return None
+        i, j = int(px.x() * 3 // width), int(px.y() * 3 // height)
+        return GRID_COLS[i] + GRID_ROWS[j] if 0 <= i < 3 and 0 <= j < 3 else None
 
     def _layer(self, lid):
         return next((e for e in self.layers if e["id"] == lid), None)
@@ -280,9 +289,11 @@ class EvidencePlan:
         feats = [f for f in entry["features"] if wanted is None or f[1] in wanted]
         if len(feats) < MIN_FOR_CHECK:
             return "unchecked", f"only {len(feats)} matching features in view"
-        rects = [self._cell_rect(c) for c in cells]
-        hit = sum(1 for pt, _, _ in feats if any(r.contains(pt) for r in rects))
-        share, area = hit / len(feats), len(cells) / len(CELLS)
+        if len(set(cells)) == len(CELLS):
+            return "unchecked", "it cites every grid cell, so there is nothing to compare it with"
+        wanted_cells = set(cells)
+        hit = sum(1 for pt, _, _ in feats if self._cell_of(pt) in wanted_cells)
+        share, area = hit / len(feats), len(wanted_cells) / len(CELLS)
         lift = _lift(share, area)
         what = f"{', '.join(classes)} features" if classes else f"'{entry['name']}' features"
         detail = (f"{share:.0%} of {len(feats):,} {what} in view sit in {', '.join(cells)} "
@@ -304,7 +315,7 @@ class EvidencePlan:
         shapes = [g for _, c, g in polys["features"] if c in wanted and g is not None]
         if not shapes or len(pts["features"]) < MIN_FOR_CHECK:
             return "unchecked", "too few features to judge"
-        view = QgsGeometry.fromRect(self.extent)
+        view = self.view
         area = sum(g.intersection(view).area() for g in shapes) / max(view.area(), 1e-12)
         index = QgsSpatialIndex()
         for n, g in enumerate(shapes):
