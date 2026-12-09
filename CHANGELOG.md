@@ -26,6 +26,8 @@ What changed in each release of the QGIS Databricks DBSQL Connector, newest firs
 
 ## v1.8.1
 
+Thanks to [@tiems90](https://github.com/tiems90) for this release ([#18](https://github.com/danny-db/qgis-databricks-connector/pull/18)).
+
 - **Room for longer questions**: the **Question** box in Genie Agent and Genie One, and the follow-up box in Explain this Map, start two lines tall and grow with your text up to eight lines, then scroll. The Genie window grows taller if a long question needs the room
 - **Enter sends, Shift+Enter starts a new line**, so you can write and re-read a detailed question before you ask it
 - **Longer custom prompts**: the Explain this Map **Options → Custom prompt** box grows with your text up to eight lines too (Enter still starts a new line there)
@@ -141,6 +143,8 @@ What changed in each release of the QGIS Databricks DBSQL Connector, newest firs
 - **Multi-layer support**: Run multiple live layers simultaneously from different tables
 
 ### QGIS 4 / Qt6 Compatibility
+Thanks to [@tiems90](https://github.com/tiems90) ([#5](https://github.com/danny-db/qgis-databricks-connector/pull/5)).
+
 - **QGIS 4.0 support**: Full Qt6/PyQt6 compatibility while maintaining QGIS 3.16+ support
 - **Qt6 compat shims**: Portable `_qt6_compat.py` module handles API differences automatically
 - **Fixed**: Plugin load failures caused by removed Qt5 unscoped enums

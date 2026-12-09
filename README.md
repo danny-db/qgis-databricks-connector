@@ -186,6 +186,8 @@ GitHub Actions will automatically create a release with the plugin ZIP attached.
 
 Contributions are welcome! Please feel free to submit a Pull Request.
 
+Thanks to [@tiems90](https://github.com/tiems90) for QGIS 4 / Qt6 support (#5) and the growing question boxes (#18).
+
 ## License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
