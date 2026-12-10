@@ -184,6 +184,23 @@ class DatabricksConnector:
             parent=self.iface.mainWindow()
         )
 
+        # Add Databricks Map Service: WMS/WFS from a Databricks App, signed in (menu only)
+        self.add_action(
+            os.path.join(self.plugin_dir, 'icons', 'map_service.svg'),
+            text=self.tr('Add Databricks Map Service...'),
+            callback=self.run_map_service,
+            add_to_toolbar=False,
+            parent=self.iface.mainWindow()
+        )
+        # Keep map services' sign-in fresh while QGIS runs
+        try:
+            from .databricks_map_services import TokenRefresher
+            self.map_service_refresher = TokenRefresher()
+            self.map_service_refresher.start()
+        except Exception as exc:  # never block the plugin over this
+            QgsMessageLog.logMessage(f"Map service token refresh not started: {exc}",
+                                     "Databricks Connector", Qgis.MessageLevel.Warning)
+
         # Register the custom data provider only if dependencies are available
         if DATABRICKS_AVAILABLE:
             self.register_provider()
@@ -220,6 +237,10 @@ class DatabricksConnector:
     def unload(self):
         """Removes the plugin menu item and icon from QGIS GUI."""
         
+        refresher = getattr(self, "map_service_refresher", None)
+        if refresher is not None:
+            refresher.stop()
+
         # Stop migrating layers' stored tokens (connected in initGui)
         try:
             from qgis.core import QgsProject
@@ -900,6 +921,21 @@ class DatabricksConnector:
         self.explain_dlg.raise_()
         self.explain_dlg.activateWindow()
         self.explain_dlg.explain()
+
+    def run_map_service(self):
+        """Add Databricks Map Service: connect QGIS to a WMS/WFS Databricks App."""
+        from .databricks_map_explain import saved_connection_names
+        from .databricks_map_services import MapServiceDialog
+
+        if not saved_connection_names():
+            QMessageBox.information(
+                self.iface.mainWindow(), "Add Databricks Map Service",
+                "Map services use a saved Databricks connection.\n\n"
+                "Set one up now: enter your workspace details, sign in, and click Save Connection.")
+            self.run()
+            return
+        self.map_service_dlg = MapServiceDialog(self.iface, parent=self.iface.mainWindow())
+        self.map_service_dlg.show()
 
     def run_genie_one(self):
         """Open the Databricks Genie One dialog (non-modal)."""

@@ -59,6 +59,75 @@ def preset_prompt(preset_id):
 
 
 # ---------------------------------------------------------------------------
+# Traceable answers: citations + an Evidence section the plugin can check
+# ---------------------------------------------------------------------------
+
+# Presets whose answers make claims worth citing (captions and report prose stay clean)
+TRACE_PRESETS = {"explain", "patterns"}
+
+TRACE_RULES = (
+    "Traceability: the map facts label each layer [L1], [L2]..., each style class [L1.c1]..., each "
+    "warning [W1]..., the extent [E] and the scale [S]; a 3 x 3 grid is drawn on the image (A1 "
+    "north-west to C3 south-east). End every sentence that states a pattern, hotspot, cluster, "
+    "gradient, gap or outlier with the IDs it rests on in square brackets, e.g. [L1.c6][B2]. Use only "
+    "IDs from the facts. If a warning affects a claim, say so and cite it.\n"
+    "Finish with a section '## Evidence' holding one JSON object per line, one per claim:\n"
+    '{"claim": "<short>", "type": "concentration|overlap|gradient|gap|outlier|other", '
+    '"layers": ["L1"], "classes": ["L1.c6"], "cells": ["B2"]}\n'
+    "Use type \"overlap\" when one layer's features sit in or on another layer's classes. "
+    "The Evidence section is read by software: JSON lines only, no prose."
+)
+
+_CITATION = re.compile(r"\[((?:L\d+(?:\.c\d+)?|W\d+|[ABC][123]|E|S))\]")
+_EVIDENCE_HEADING = re.compile(r"^#{1,4}\s*Evidence\s*$", re.M | re.I)
+
+
+def find_citations(text):
+    """Citation IDs in the order they appear, e.g. ['L1.c6', 'B2']."""
+    return _CITATION.findall(text or "")
+
+
+def strip_invalid_citations(text, valid_ids):
+    """Drop citations that don't match a real map fact. Returns (text, removed IDs)."""
+    removed = []
+
+    def keep(match):
+        if match.group(1) in valid_ids:
+            return match.group(0)
+        removed.append(match.group(1))
+        return ""
+    return _CITATION.sub(keep, text or ""), removed
+
+
+def split_evidence(text):
+    """Split an answer into (body, claims). Claims are the JSON objects under the last
+    '## Evidence' heading: one per line, pretty-printed or in an array, fenced or not.
+    Something that starts like an object but isn't valid JSON becomes {'raw': line}."""
+    headings = list(_EVIDENCE_HEADING.finditer(text or ""))
+    if not headings:
+        return text or "", []
+    last = headings[-1]
+    body, tail = text[:last.start()].rstrip(), text[last.end():]
+    decoder, claims, pos = json.JSONDecoder(), [], 0
+    while True:
+        starts = [i for i in (tail.find("{", pos), tail.find("[", pos)) if i >= 0]
+        if not starts:
+            break
+        pos = min(starts)
+        try:
+            item, end = decoder.raw_decode(tail, pos)
+        except ValueError:
+            line_end = tail.find("\n", pos)
+            line_end = len(tail) if line_end < 0 else line_end
+            claims.append({"raw": tail[pos:line_end].strip().rstrip(",").strip("`")})
+            pos = line_end
+            continue
+        claims.extend(x for x in (item if isinstance(item, list) else [item]) if isinstance(x, dict))
+        pos = end
+    return body, claims
+
+
+# ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------
 
@@ -122,12 +191,12 @@ def _friendly_error(code, body):
     except (ValueError, AttributeError):
         pass
     if "Image input is not supported" in text:
-        return "This model can't read images. Choose another model in Options."
+        return "This model can't read images. Choose another model in the Model list."
     if code in (401, 403):
         return ("Databricks rejected the request (%s). Sign in again, or check you can use "
                 "this model's serving endpoint." % code)
     if code == 404:
-        return "That model isn't available on this workspace. Choose another model in Options."
+        return "That model isn't available on this workspace. Choose another model in the Model list."
     if code == 429 or "REQUEST_LIMIT_EXCEEDED" in text:
         return "The workspace is busy (rate limited). Wait a moment and try again."
     return f"The model request failed (HTTP {code}): {text[:300]}"

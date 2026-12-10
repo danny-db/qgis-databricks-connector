@@ -3,7 +3,7 @@
 [← Security and privacy](10-security-and-privacy.md) · [User guide](README.md) · Next: [Explain this Map →](12-explain-this-map.md)
 
 ## Find the logs first
-**View → Panels → Log Messages**, then the **Databricks Connector**, **Databricks Provider** and **Query Dialog** tabs. Include this text when you [report an issue](https://github.com/danny-db/qgis-databricks-connector/issues).
+**View → Panels → Log Messages**, then the **Databricks Connector**, **Databricks Provider**, **Databricks Browser**, **Databricks Live Layer** and **Query Dialog** tabs. Include this text when you [report an issue](https://github.com/danny-db/qgis-databricks-connector/issues).
 
 ## Install
 

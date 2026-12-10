@@ -182,6 +182,9 @@ def auto_chart(columns, rows):
 # QThread: fetch available Genie Spaces
 # ---------------------------------------------------------------------------
 
+_MAX_SPACE_PAGES = 50      # Genie Agents listed: up to 50 pages of 100
+
+
 class GenieSpaceListThread(QThread):
     """Fetch the list of Genie Spaces the user can access."""
 
@@ -200,17 +203,22 @@ class GenieSpaceListThread(QThread):
         try:
             token = get_bearer_token(self.hostname, self.http_path,
                                      self.access_token, self.auth_method)
-            data = _api_request(
-                self.hostname,
-                '/api/2.0/genie/spaces',
-                token,
-            )
-            spaces = []
-            for sp in data.get('spaces', []):
-                spaces.append({
-                    'id': sp.get('space_id', sp.get('id', '')),
-                    'title': sp.get('title', sp.get('name', 'Untitled')),
-                })
+            spaces, page_token = [], ''
+            # The API returns one page at a time (20 by default): follow
+            # next_page_token so every Genie Agent can be picked.
+            for _ in range(_MAX_SPACE_PAGES):
+                path = '/api/2.0/genie/spaces?page_size=100'
+                if page_token:
+                    path += '&page_token=' + urllib.parse.quote(page_token)
+                data = _api_request(self.hostname, path, token)
+                for sp in data.get('spaces', []):
+                    spaces.append({
+                        'id': sp.get('space_id', sp.get('id', '')),
+                        'title': sp.get('title', sp.get('name', 'Untitled')),
+                    })
+                page_token = data.get('next_page_token') or ''
+                if not page_token:
+                    break
             self.spaces_loaded.emit(spaces)
         except Exception as exc:
             self.error_occurred.emit(str(exc))

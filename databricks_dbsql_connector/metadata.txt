@@ -3,7 +3,7 @@ name=Databricks DBSQL Connector
 qgisMinimumVersion=3.16
 qgisMaximumVersion=4.99
 description=Connect QGIS to Databricks SQL warehouses and access geospatial data directly from Unity Catalog
-version=1.8.1
+version=1.9.0
 author=Danny Wong
 email=danny.wong@databricks.com
 
@@ -56,7 +56,31 @@ about=A QGIS plugin that provides direct connectivity to Databricks SQL warehous
     For installation instructions and documentation, visit the GitHub repository.
 
 # Changelog
-changelog=1.8.1 - Room for longer questions
+changelog=1.9.0 - Databricks map services (WMS + WFS)
+    - New: Add Databricks Map Service: connect QGIS to a WMS/WFS map service running as a
+      Databricks App, in one step. Pick the app; the plugin signs in with your saved OAuth
+      connection, creates standard QGIS WMS and WFS connections, and adds the layers you tick
+    - The app reads Unity Catalog data as you, so your permissions, row filters and column
+      masks apply. No proxy or copied tokens
+    - Improved: the sign-in is kept in the QGIS authentication database and renewed
+      automatically while QGIS is open; projects only store a reference to it
+    - Improved: Explain this Map now tells the model about filters applied in QGIS
+      (Layer > Filter...), so explanations say what's shown and what was left out
+    - New: Explain this Map cites its evidence (layer, class, grid cell) for each pattern and
+      checks each claim against the features in view: Confirmed / Not supported / Not checked.
+      Checks run in QGIS; only counts per class are sent
+    - New: warnings when a pattern depends on scale, zoom or aggregation (H3, GROUP BY,
+      quantile classes, class breaks set on the whole layer)
+    - Improved: when a saved OAuth sign-in has expired and can't be renewed (e.g. after a
+      couple of weeks unused), Sign in opens the browser again instead of showing an error
+    - Improved: the Genie Agent picker lists every agent (more than 20 now show)
+    - Improved: the Custom Query table tree loads as you expand it (a few seconds per
+      level instead of reading every column up front)
+    - Improved: Discover Tables on Lakehouse Real-Time warehouses in large workspaces:
+      the search keeps going instead of stopping early, and if it can't finish it says why
+      and points to the Custom Query table tree and the Browser panel
+
+    1.8.1 - Room for longer questions
     - Improved: the Genie Agent and Genie One Question box and the Explain this Map
       follow-up box grow with your text (up to eight lines, then scroll)
     - Improved: Enter sends; Shift+Enter starts a new line

@@ -15,7 +15,7 @@
 ## Install the Python dependency (first run only)
 The plugin needs the `databricks-sql-connector` Python package.
 
-1. The first time the plugin loads without it, QGIS asks: *"The Databricks SQL Connector package is required but not installed. Would you like to install it now?"*
+1. The first time you click **Connect to Databricks SQL** without it, QGIS asks: *"The Databricks SQL Connector package is required but not installed. Would you like to install it now?"*
 2. Click **Yes**. The plugin installs it into your user Python packages.
 3. **Restart QGIS** when it says so.
 
@@ -30,7 +30,7 @@ The plugin needs the `databricks-sql-connector` Python package.
 - Four buttons appear on the toolbar: **Connect to Databricks SQL** (Databricks logo), **Databricks Genie Agent** (the Genie Space icon), **Explain this Map** (a red map with a sparkle) and **Databricks Genie One** (the Genie lamp).
 
   ![The plugin's toolbar buttons, after QGIS's Python Console](images/07-toolbar.png)
-- **Plugins → Databricks DBSQL Connector** shows *Connect to Databricks SQL*, *Update Layer Data from Databricks*, *Toggle Live Mode for Layer*, *Databricks Genie Agent*, *Explain this Map* and *Databricks Genie One*.
+- **Plugins → Databricks DBSQL Connector** shows *Connect to Databricks SQL*, *Update Layer Data from Databricks*, *Toggle Live Mode for Layer*, *Databricks Genie Agent*, *Explain this Map*, *Databricks Genie One* and *Add Databricks Map Service...*.
 - The **Browser** panel lists a **Databricks** entry.
 
 ## Update or remove

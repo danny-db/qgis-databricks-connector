@@ -40,7 +40,9 @@ INCLUDE_FILES = [
     "databricks_layer_credentials.py",
     "databricks_ai_core.py",
     "databricks_map_explain.py",
+    "databricks_map_evidence.py",
     "databricks_kernel.py",
+    "databricks_map_services.py",
 ]
 
 INCLUDE_FOLDERS = [

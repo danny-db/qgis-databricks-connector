@@ -2,7 +2,31 @@
 
 What changed in each release of the QGIS Databricks DBSQL Connector, newest first. For how to use each feature, see the [user guide](docs/README.md).
 
+## v1.9.0
+
+### Databricks map services (WMS + WFS)
+- **Add Databricks Map Service**: connect QGIS to a WMS/WFS map service running as a Databricks App in one step. Pick the app; the plugin signs in with your saved OAuth connection, creates standard QGIS WMS and WFS connections and adds the layers you tick
+- **Read as you**: the app reads Unity Catalog data with your own sign-in, so your permissions, row filters and column masks apply. No proxy and no copied tokens
+- **Safe projects**: the sign-in is kept encrypted in the QGIS authentication database and renewed automatically while QGIS is open; projects store only a reference to it
+
+### Explain this Map
+- **Knows your filters**: a filter applied in QGIS (*Layer → Filter…*) is now part of the map facts, so the model can say what the map shows and what was left out
+- **Evidence you can check**: the model cites the layer, class, grid cell or warning behind each hotspot, cluster or gradient, for example *[L2.c6][B2]*. The plugin removes any citation that doesn't match the map, then tests each claim against the features in view and marks it **Confirmed**, **Not supported** or **Not checked**, with the numbers. Checks run inside QGIS; only counts per class are sent
+- **Scale and zoom warnings**: the answer notes when a pattern may depend on the view, such as few features in view, class breaks set on the whole layer, quantile classes, or data aggregated to H3 cells or with `GROUP BY`
+- **Option**: *Cite evidence and check claims* (on by default) for *Explain this map*, *Patterns and outliers* and custom prompts
+
+### Genie and finding tables
+- **Every Genie Agent in the picker**: workspaces with more than 20 Genie Agents now see all of them (the list follows every page)
+- **Custom Query table tree loads as you expand it**: catalogs first, then schemas, tables and columns, each in a few seconds, instead of reading every column of every table up front (about a minute on a large workspace, and several minutes on Lakehouse Real-Time warehouses)
+- **Discover Tables on Lakehouse Real-Time warehouses**: the search no longer stops after 5 minutes without results on large workspaces. It reads every table, so it can still take several minutes there; if it can't finish, it says so and points to the Custom Query table tree and the Browser panel, which are quick
+- **Clearer messages**: if a search for spatial tables or the Custom Query table tree can't load, you see why, instead of *"No spatial tables found"*
+
+### Sign-in
+- **Back after a break**: if a saved OAuth sign-in has expired and can no longer be renewed (for example after a couple of weeks unused), **Sign in** now opens the browser to sign in again, instead of reporting an error
+
 ## v1.8.1
+
+Thanks to [@tiems90](https://github.com/tiems90) for this release ([#18](https://github.com/danny-db/qgis-databricks-connector/pull/18)).
 
 - **Room for longer questions**: the **Question** box in Genie Agent and Genie One, and the follow-up box in Explain this Map, start two lines tall and grow with your text up to eight lines, then scroll. The Genie window grows taller if a long question needs the room
 - **Enter sends, Shift+Enter starts a new line**, so you can write and re-read a detailed question before you ask it
@@ -119,6 +143,8 @@ What changed in each release of the QGIS Databricks DBSQL Connector, newest firs
 - **Multi-layer support**: Run multiple live layers simultaneously from different tables
 
 ### QGIS 4 / Qt6 Compatibility
+Thanks to [@tiems90](https://github.com/tiems90) ([#5](https://github.com/danny-db/qgis-databricks-connector/pull/5)).
+
 - **QGIS 4.0 support**: Full Qt6/PyQt6 compatibility while maintaining QGIS 3.16+ support
 - **Qt6 compat shims**: Portable `_qt6_compat.py` module handles API differences automatically
 - **Fixed**: Plugin load failures caused by removed Qt5 unscoped enums

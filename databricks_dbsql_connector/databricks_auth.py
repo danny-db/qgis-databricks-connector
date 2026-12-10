@@ -26,6 +26,7 @@ import os
 import re
 import stat
 import threading
+import urllib.error
 
 # Authentication method identifiers (stored in QSettings and layer properties).
 AUTH_PAT = "pat"
@@ -164,18 +165,29 @@ def _make_oauth_persistence():
                     "access_token": oauth_token.access_token,
                     "refresh_token": oauth_token.refresh_token,
                 }
-                directory = os.path.dirname(self._path)
-                if directory and not os.path.isdir(directory):
-                    os.makedirs(directory, exist_ok=True)
-                # Create the temp file 0600 from the start (no window where the
-                # refresh token is world-readable), then swap it in atomically.
-                tmp_path = self._path + ".tmp"
-                fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-                             stat.S_IRUSR | stat.S_IWUSR)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    json.dump(data, handle)
-                _restrict_permissions(tmp_path)
-                os.replace(tmp_path, self._path)
+                self._save(data)
+
+        def forget(self, hostname):
+            """Drop one host's saved sign-in (e.g. its refresh token no longer works)."""
+            with _persistence_lock:
+                data = self._load_all()
+                if data.pop(hostname, None) is not None:
+                    self._save(data)
+
+        def _save(self, data):
+            """Write the cache atomically, readable by this user only (call under the lock)."""
+            directory = os.path.dirname(self._path)
+            if directory and not os.path.isdir(directory):
+                os.makedirs(directory, exist_ok=True)
+            # Create the temp file 0600 from the start (no window where the
+            # refresh token is world-readable), then swap it in atomically.
+            tmp_path = self._path + ".tmp"
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+                         stat.S_IRUSR | stat.S_IWUSR)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+            _restrict_permissions(tmp_path)
+            os.replace(tmp_path, self._path)
 
         def read(self, hostname):
             with _persistence_lock:
@@ -292,33 +304,39 @@ def _refresh_access_token(hostname, persistence, refresh_token):
     """Exchange the cached refresh token for a new access token now, via the
     workspace's OAuth token endpoint, and persist the new pair. Returns the
     access token, or None (the caller then falls back to a connector refresh)."""
-    host = _clean_host(hostname)
-    if not host:
-        return None
     try:
-        import urllib.parse
-        import urllib.request
-        from databricks.sql.experimental.oauth_persistence import OAuthToken
-
-        body = urllib.parse.urlencode({
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-            "client_id": _OAUTH_CLIENT_ID,
-        }).encode("utf-8")
-        request = urllib.request.Request(
-            f"https://{host}/oidc/v1/token", data=body,
-            headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
-        with urllib.request.urlopen(request, timeout=30) as resp:  # nosec B310 - fixed https URL on the workspace host
-            data = json.loads(resp.read().decode("utf-8"))
-        access = data.get("access_token")
-        if not access:
-            return None
-        persistence.persist(_cache_key(hostname),
-                            OAuthToken(access, data.get("refresh_token") or refresh_token))
-        return access
+        return _renew(hostname, persistence, refresh_token)
     except Exception as exc:
         logger.info("Early OAuth refresh failed, falling back to the connector: %s", exc)
         return None
+
+
+def _renew(hostname, persistence, refresh_token):
+    """The refresh-token exchange itself. Raises urllib errors: an HTTPError 400/401
+    means the workspace rejected the refresh token; anything else is a network problem."""
+    host = _clean_host(hostname)
+    if not host:
+        return None
+    import urllib.parse
+    import urllib.request
+    from databricks.sql.experimental.oauth_persistence import OAuthToken
+
+    body = urllib.parse.urlencode({
+        "grant_type": "refresh_token",
+        "refresh_token": refresh_token,
+        "client_id": _OAUTH_CLIENT_ID,
+    }).encode("utf-8")
+    request = urllib.request.Request(
+        f"https://{host}/oidc/v1/token", data=body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+    with urllib.request.urlopen(request, timeout=30) as resp:  # nosec B310 - fixed https URL on the workspace host
+        data = json.loads(resp.read().decode("utf-8"))
+    access = data.get("access_token")
+    if not access:
+        return None
+    persistence.persist(_cache_key(hostname),
+                        OAuthToken(access, data.get("refresh_token") or refresh_token))
+    return access
 
 
 def _clean_host(hostname):
@@ -374,6 +392,7 @@ def _interactive_oauth(hostname):
     if persistence is None:
         return None
     _ensure_oauth_scopes()
+    _drop_dead_sign_in(hostname, persistence)
     try:
         from databricks.sql.auth import auth as _dbsql_auth
         from databricks.sql.auth.authenticators import DatabricksOAuthProvider
@@ -397,6 +416,36 @@ def _interactive_oauth(hostname):
     except Exception as exc:
         logger.warning("OAuth sign-in failed: %s", exc)
         return None
+
+
+def _drop_dead_sign_in(hostname, persistence):
+    """If the saved sign-in has expired and can't be renewed, forget it.
+
+    The connector only ever refreshes a saved token and never falls back to the
+    browser, so a refresh token that stopped working (for example after a couple
+    of weeks unused) would make every Sign in fail. Forgetting it lets the
+    browser sign-in run again. A token that is still valid, or renews, is kept.
+    """
+    try:
+        cached = persistence.read(_cache_key(hostname))
+        if cached is None or not cached.access_token:
+            return
+        seconds_left = _jwt_seconds_until_expiry(cached.access_token)
+        if seconds_left is not None and seconds_left > 60:
+            return
+        if cached.refresh_token:
+            try:
+                _renew(hostname, persistence, cached.refresh_token)
+                return                    # renewed, or an answer without a token: not a rejection, keep it
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (400, 401):
+                    return            # the workspace had a problem: the sign-in may still be good
+            except Exception:
+                return                # offline or VPN down: keep the sign-in for when it's back
+        logger.info("Saved OAuth sign-in has expired and can't be renewed; signing in again")
+        persistence.forget(_cache_key(hostname))
+    except Exception as exc:  # never block a sign-in over the check itself
+        logger.info("Could not check the saved OAuth sign-in: %s", exc)
 
 
 def get_bearer_token(hostname, http_path, access_token=None, auth_method=AUTH_PAT):
@@ -442,4 +491,7 @@ def get_bearer_token(hostname, http_path, access_token=None, auth_method=AUTH_PA
         except Exception as exc:
             # Fall back to whatever we had cached; the caller surfaces errors.
             logger.warning("OAuth token refresh failed, using cached token: %s", exc)
+    left = _jwt_seconds_until_expiry(token) if token else None
+    if left is not None and left <= 0:
+        return None              # expired and not renewed: the caller signs in again rather than sending it
     return token
