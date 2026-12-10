@@ -5,6 +5,8 @@ Load spatial data from Databricks into QGIS, keep SQL queries live in your proje
 ![Crash hotspots from a saved Databricks SQL query, drawn over OpenStreetMap](images/04-map-h3-hotspots.jpg)
 *A Databricks SQL query saved in a QGIS project: Victorian road-crash hotspots (H3 cells) over an OpenStreetMap basemap. Basemap © OpenStreetMap contributors.*
 
+▶️ **[Watch the 2-minute walkthrough](https://youtu.be/nWkSOAIpE7o)** of the core features and what's new in v1.9.0.
+
 ## Start here
 
 | Step | Guide | You'll learn |
