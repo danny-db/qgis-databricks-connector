@@ -6,9 +6,11 @@ Put your Databricks data on the map. This QGIS plugin loads spatial tables and S
 
 ## 🎬 Watch it in action
 
+▶️ **[Watch the 2-minute walkthrough on YouTube](https://youtu.be/nWkSOAIpE7o)**: connect and discover tables, Custom Query, Explain this Map with evidence checks, and Databricks map services (v1.9.0).
+
 [![Walkthrough video: the core features and what's new in v1.9.0 (2 min 23 s)](docs/images/walkthrough-thumbnail.jpg)](https://youtu.be/nWkSOAIpE7o)
 
-A 2-minute walkthrough: connect and discover tables, Custom Query, Explain this Map with evidence checks, and Databricks map services. Setting up a map service? See the [OGC Services setup video](https://youtu.be/K_V765OfF88).
+Setting up a map service? Watch the [OGC Services setup video](https://youtu.be/K_V765OfF88) (4 min).
 
 ## 📥 Quick Install
 
