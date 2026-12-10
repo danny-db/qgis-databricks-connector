@@ -4,6 +4,12 @@ Put your Databricks data on the map. This QGIS plugin loads spatial tables and S
 
 ![Explain this Map: a frontier model on Databricks explains a crash-hotspot map](docs/images/06-explain-this-map.png)
 
+## 🎬 Watch it in action
+
+[![Walkthrough video: the core features and what's new in v1.9.0 (2 min 23 s)](docs/images/walkthrough-thumbnail.jpg)](https://youtu.be/nWkSOAIpE7o)
+
+A 2-minute walkthrough: connect and discover tables, Custom Query, Explain this Map with evidence checks, and Databricks map services. Setting up a map service? See the [OGC Services setup video](https://youtu.be/K_V765OfF88).
+
 ## 📥 Quick Install
 
 1. In QGIS: `Plugins → Manage and Install Plugins`
@@ -87,7 +93,7 @@ Every release is described in the **[changelog](CHANGELOG.md)**.
 
 ## Requirements
 
-- **QGIS** 3.16 or later, including QGIS 4 (Qt6). Tested on QGIS 3.42 and 3.44 (Mac and Windows) and QGIS 4.0 and 4.2
+- **QGIS** 3.16 or later, including QGIS 4 (Qt6). Tested on QGIS 3.42 and 3.44 (Mac and Windows) and QGIS 4.0, 4.2 and 4.4
 - **Python package** `databricks-sql-connector`, installed by the plugin on first run. `shapely` and `pyproj` come with QGIS
 - **Databricks**: access to a SQL warehouse (serverless recommended), and Unity Catalog tables with GEOMETRY or GEOGRAPHY columns. Sign in with OAuth (browser login / SSO) or a personal access token. Explain this Map needs access to an image-capable model on your workspace's Foundation Model APIs
 
@@ -120,8 +126,10 @@ If automatic dependency installation fails:
 1. Open the QGIS Python Console (`Plugins → Python Console`)
 2. Run:
    ```python
-   import pip
-   pip.main(['install', 'databricks-sql-connector'])
+   from pip._internal.cli.main_parser import parse_command
+   from pip._internal.commands import create_command
+   cmd_name, cmd_args = parse_command(['install', '--user', '--no-build-isolation', 'databricks-sql-connector'])
+   create_command(cmd_name).main(cmd_args)
    ```
 3. Restart QGIS
 
@@ -152,6 +160,8 @@ qgis-databricks-connector/
 │   ├── databricks_genie_charts.py    # Draws Genie chart specs (matplotlib)
 │   ├── databricks_ai_core.py         # Foundation Model API calls (Explain this Map)
 │   ├── databricks_map_explain.py     # Explain this Map dialog and map capture
+│   ├── databricks_map_evidence.py    # Explain this Map: checks the model's claims against the map
+│   ├── databricks_chat_input.py      # Question boxes that grow with your text
 │   ├── databricks_kernel.py          # Lakehouse Real-Time: kernel install + result normalising
 │   ├── databricks_map_services.py    # Add Databricks Map Service (WMS/WFS on Databricks Apps)
 │   └── icons/                        # Plugin icons

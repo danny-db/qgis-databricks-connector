@@ -46,7 +46,7 @@ Load spatial data from Databricks into QGIS, keep SQL queries live in your proje
 | Browser | **Browser** panel → **Databricks** |
 
 ## Requirements
-- QGIS 3.16 or later, or QGIS 4.x. Tested on QGIS 3.44 (Qt5) and QGIS 4.2 (Qt6).
+- QGIS 3.16 or later, or QGIS 4.x. Tested on QGIS 3.44 (Qt5) and QGIS 4.2 and 4.4 (Qt6).
 - A Databricks SQL warehouse (serverless recommended) with Unity Catalog.
 - Tables with `GEOMETRY` or `GEOGRAPHY` columns, or queries that build geometry, e.g. `ST_POINT(longitude, latitude, 4326)`.
 - For Genie: access to a Genie Agent (Genie Agent dialog) or to Genie One (Genie One dialog).
