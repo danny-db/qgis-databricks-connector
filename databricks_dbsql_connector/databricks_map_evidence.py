@@ -74,8 +74,11 @@ def draw_grid(image):
 class EvidencePlan:
     """Citation IDs, warnings and claim checks for one Explain request."""
 
-    def __init__(self, canvas, include_details=True):
+    def __init__(self, canvas, include_details=True, image_px=None):
         settings = canvas.mapSettings()
+        if image_px:                          # the exact settings the Explain image is rendered with
+            from .databricks_map_explain import render_settings
+            settings = render_settings(canvas, image_px) or settings
         self.crs = settings.destinationCrs()
         # The view as drawn (rotated maps included) and how map points land on the image,
         # so grid cells are judged on the same picture the model sees
@@ -285,7 +288,9 @@ class EvidencePlan:
         entry = self._layer(lid) if lid else None
         if entry is None or entry["features"] is None:
             return "unchecked", "the layer's features in view couldn't be read"
-        wanted = {int(c.split(".c")[1]) - 1 for c in classes if c.startswith(lid + ".c")} if classes else None
+        wanted = _class_indexes(classes, lid) if classes else None
+        if wanted is not None and not wanted:
+            return "unchecked", "its class IDs don't match the map facts"
         feats = [f for f in entry["features"] if wanted is None or f[1] in wanted]
         if len(feats) < MIN_FOR_CHECK:
             return "unchecked", f"only {len(feats)} matching features in view"
@@ -311,7 +316,7 @@ class EvidencePlan:
         if not polys or not pts or polys["features"] is None or pts["features"] is None \
                 or polys["geom"] != "Polygon":
             return "unchecked", "needs a point or line layer and a polygon layer's classes"
-        wanted = {int(c.split(".c")[1]) - 1 for c in classes if c.startswith(poly_id + ".c")}
+        wanted = _class_indexes(classes, poly_id)
         shapes = [g for _, c, g in polys["features"] if c in wanted and g is not None]
         if not shapes or len(pts["features"]) < MIN_FOR_CHECK:
             return "unchecked", "too few features to judge"
@@ -342,7 +347,10 @@ class EvidencePlan:
             marks = {"confirmed": "✅ **Confirmed**", "not_supported": "⚠️ **Not supported**",
                      "unchecked": "▫️ **Not checked**"}
             for claim in claims:
-                verdict, detail = self.check_claim(claim)
+                try:
+                    verdict, detail = self.check_claim(claim)
+                except Exception:              # one odd claim must not cost the others their checks
+                    verdict, detail = "unchecked", "couldn't check this claim"
                 text = claim.get("claim") or claim.get("raw") or "claim"
                 out.append(f"- {marks[verdict]}: {text}. *{detail}.*")
         elif first and ai.find_citations(body):
@@ -354,6 +362,16 @@ class EvidencePlan:
             out.append(f"\n\n*Removed {len(removed)} citation(s) that don't match the map facts: "
                        f"{', '.join(sorted(set(removed)))}.*")
         return "\n".join(out)
+
+
+def _class_indexes(classes, layer_id):
+    """0-based class indexes from IDs like 'L2.c6' of one layer; malformed IDs are skipped."""
+    out = set()
+    for c in classes:
+        m = re.fullmatch(re.escape(layer_id) + r"\.c(\d+)", str(c).strip())
+        if m:
+            out.add(int(m.group(1)) - 1)
+    return out
 
 
 def _lift(share, area):

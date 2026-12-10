@@ -435,8 +435,8 @@ def _drop_dead_sign_in(hostname, persistence):
             return
         if cached.refresh_token:
             try:
-                if _renew(hostname, persistence, cached.refresh_token):
-                    return
+                _renew(hostname, persistence, cached.refresh_token)
+                return                    # renewed, or an answer without a token: not a rejection, keep it
             except urllib.error.HTTPError as exc:
                 if exc.code not in (400, 401):
                     return            # the workspace had a problem: the sign-in may still be good
@@ -491,4 +491,7 @@ def get_bearer_token(hostname, http_path, access_token=None, auth_method=AUTH_PA
         except Exception as exc:
             # Fall back to whatever we had cached; the caller surfaces errors.
             logger.warning("OAuth token refresh failed, using cached token: %s", exc)
+    left = _jwt_seconds_until_expiry(token) if token else None
+    if left is not None and left <= 0:
+        return None              # expired and not renewed: the caller signs in again rather than sending it
     return token

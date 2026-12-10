@@ -135,8 +135,9 @@ def upsert_authcfg(service_name, token, authcfg_id=None, new_id=None):
     A new config takes new_id when it is free (see stable_authcfg_id)."""
     am = QgsApplication.authManager()
     cfg = QgsAuthMethodConfig()
+    known = set(am.configIds())
     for existing in (authcfg_id, new_id):
-        if existing and am.loadAuthenticationConfig(existing, cfg, True) and cfg.method() == "APIHeader" \
+        if existing in known and am.loadAuthenticationConfig(existing, cfg, True) and cfg.method() == "APIHeader" \
                 and cfg.name().startswith("Databricks map service"):
             authcfg_id = existing
             break
@@ -189,14 +190,21 @@ def registered_services():
             for n in names}
 
 
-def add_map_service(conn_name, app_name, app_url, connection):
-    """Sign in, store the token, create the WMS/WFS connections. Returns the authcfg ID."""
+def check_service_name(conn_name):
     if any(c in conn_name for c in "/\\"):
         raise ValueError("The connection name can't contain / or \\")
+
+
+def add_map_service(conn_name, app_name, app_url, connection, token=None):
+    """Store the token, create the WMS/WFS connections (GUI thread). Returns the authcfg ID.
+    Without a token it signs in first (the dialog fetches it on a worker thread instead)."""
+    check_service_name(conn_name)
     config = connection_config(connection)
     if not config.get("hostname"):
         raise ValueError(f"Saved connection '{connection}' was not found")
-    token = app_token(config, app_name)
+    token = token or app_token(config, app_name)
+    if not token:
+        raise OAuthRequired("Sign in to Databricks first (Connect to Databricks SQL > Sign in).")
     if not ensure_master_password():
         raise RuntimeError("QGIS needs its master password to store the sign-in")
     previous = registered_services().get(conn_name, {}).get("authcfg") or None
@@ -413,15 +421,24 @@ class MapServiceDialog(QDialog):
             self.status.setText("QGIS needs its master password to store the sign-in.")
             return
         app_name, app_url = data
+        try:
+            check_service_name(name)
+        except ValueError as exc:
+            self.status.setText(f"⚠️ {exc}")
+            return
         self.connect_btn.setEnabled(False)
         self.status.setText(f"Signing in to {app_name}...")
+        # The token (and a browser sign-in, if one is needed) comes from a worker thread
+        self._run(app_token, lambda token: self._signed_in(name, app_name, app_url, conn, token),
+                  connection_config(conn), app_name)
+
+    def _signed_in(self, name, app_name, app_url, conn, token):
         try:
-            self._authcfg = add_map_service(name, app_name, app_url, conn)
+            self._authcfg = add_map_service(name, app_name, app_url, conn, token)
         except Exception as exc:
             self._failed(f"Couldn't connect: {exc}")
             return
         self._app_url = app_url
-        token = app_token(connection_config(conn), app_name)
         self.status.setText("Reading the service's layers...")
         self._run(service_layers, self._layers_loaded, app_url, token)
 
@@ -471,8 +488,11 @@ class TokenRefresher:
         self.timer.setInterval(REFRESH_INTERVAL_MS)
         self.timer.timeout.connect(self.refresh)
         self._worker = None
-        QgsApplication.authManager().masterPasswordVerified.connect(
-            lambda ok: self.refresh() if ok else None)
+        QgsApplication.authManager().masterPasswordVerified.connect(self._on_unlock)
+
+    def _on_unlock(self, ok):
+        if ok:
+            self.refresh()
 
     def start(self):
         if registered_services():
@@ -489,5 +509,9 @@ class TokenRefresher:
 
     def stop(self):
         self.timer.stop()
+        try:
+            QgsApplication.authManager().masterPasswordVerified.disconnect(self._on_unlock)
+        except (TypeError, RuntimeError):
+            pass                                  # already disconnected
         if self._worker is not None:
             self._worker.wait(5000)

@@ -191,12 +191,12 @@ def _friendly_error(code, body):
     except (ValueError, AttributeError):
         pass
     if "Image input is not supported" in text:
-        return "This model can't read images. Choose another model in Options."
+        return "This model can't read images. Choose another model in the Model list."
     if code in (401, 403):
         return ("Databricks rejected the request (%s). Sign in again, or check you can use "
                 "this model's serving endpoint." % code)
     if code == 404:
-        return "That model isn't available on this workspace. Choose another model in Options."
+        return "That model isn't available on this workspace. Choose another model in the Model list."
     if code == 429 or "REQUEST_LIMIT_EXCEEDED" in text:
         return "The workspace is busy (rate limited). Wait a moment and try again."
     return f"The model request failed (HTTP {code}): {text[:300]}"

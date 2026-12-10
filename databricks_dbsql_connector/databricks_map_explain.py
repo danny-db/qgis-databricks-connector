@@ -158,18 +158,16 @@ def _visible_count(layer, extent, canvas_crs):
         return None
 
 
-def _render_view(canvas, max_px):
-    """Re-render the current view so its longest side is max_px pixels.
-
-    Rendering (rather than grabbing the widget) gives a crisp image that doesn't
-    depend on the window size or screen DPI. DPI scales with the pixel size so
-    symbols and labels keep their proportions.
-    """
+def render_settings(canvas, max_px):
+    """Map settings for the Explain image: the canvas view with its longest side max_px.
+    The evidence checks use the same settings, so their grid is the image's grid."""
     settings = QgsMapSettings(canvas.mapSettings())
-    extent = settings.visibleExtent()
-    if extent.isEmpty() or extent.height() <= 0:
+    # Same extent and aspect as the canvas (rotation included), only more pixels: the grid on the
+    # image then matches the cells the evidence checks use
+    size = settings.outputSize()
+    if settings.extent().isEmpty() or size.width() <= 0 or size.height() <= 0:
         return None
-    ratio = extent.width() / extent.height()
+    ratio = size.width() / size.height()
     width, height = (max_px, max(1, int(round(max_px / ratio)))) if ratio >= 1 \
         else (max(1, int(round(max_px * ratio))), max_px)
     widget = canvas.size()
@@ -177,7 +175,19 @@ def _render_view(canvas, max_px):
     factor = max_px / base if base >= 200 else max_px / 900.0
     settings.setOutputDpi(settings.outputDpi() * max(0.5, min(factor, 4.0)))
     settings.setOutputSize(QSize(width, height))
-    settings.setExtent(extent)
+    return settings
+
+
+def _render_view(canvas, max_px):
+    """Re-render the current view so its longest side is max_px pixels.
+
+    Rendering (rather than grabbing the widget) gives a crisp image that doesn't
+    depend on the window size or screen DPI. DPI scales with the pixel size so
+    symbols and labels keep their proportions.
+    """
+    settings = render_settings(canvas, max_px)
+    if settings is None:
+        return None
     job = QgsMapRendererParallelJob(settings)
     job.start()
     job.waitForFinished()
@@ -608,7 +618,7 @@ class ExplainMapDialog(QDialog):
             self._start(config)
             return
         # Traceable: layers and styles are read here; features in view are read in the worker
-        self._plan = evidence.EvidencePlan(canvas, self.details_check.isChecked())
+        self._plan = evidence.EvidencePlan(canvas, self.details_check.isChecked(), self.size_combo.currentData())
         prompt, plan = self._prompt() + "\n\n" + ai.TRACE_RULES, self._plan
 
         def prepare(should_stop):
