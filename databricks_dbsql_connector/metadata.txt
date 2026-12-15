@@ -3,7 +3,7 @@ name=Databricks DBSQL Connector
 qgisMinimumVersion=3.16
 qgisMaximumVersion=4.99
 description=Connect QGIS to Databricks SQL warehouses and access geospatial data directly from Unity Catalog
-version=1.9.0
+version=1.9.1
 author=Danny Wong
 email=danny.wong@databricks.com
 
@@ -56,7 +56,27 @@ about=A QGIS plugin that provides direct connectivity to Databricks SQL warehous
     For installation instructions and documentation, visit the GitHub repository.
 
 # Changelog
-changelog=1.9.0 - Databricks map services (WMS + WFS)
+changelog=1.9.1 - QGIS stays responsive with a map service added
+    - Fixed: after you added a Databricks map service, QGIS could become slow or seem to
+      freeze (app list, ticking layers, panning). The sign-in renewal kept restarting
+      itself; it now renews once when QGIS is unlocked and then every 5 minutes
+    - Improved: when the app you pick isn't a working map service, Connect says why and what to
+      do (not a map service, sign in again, ask for Can use, start the app, or the service's
+      own error), with a link to the guide, instead of an error such as "mismatched tag"
+    - Improved: Connect checks the app first and only then stores the map service (WMS/WFS
+      connections and their sign-in), so picking the wrong app stores nothing for it and
+      doesn't ask for the master password
+    - Improved: a sign-in the app turns down is cleared, so the next Connect signs in fresh
+    - Improved: Add Databricks Map Service names the connections after the app you pick, also
+      when you switch apps; a name you typed is kept, and a name used for another app gets
+      the connection's name added
+    - Security: when Add Databricks Map Service follows a redirect, it passes the sign-in on
+      only within the same address (scheme, host, port) and refuses non-https redirects
+    - Fixed: the previous app's layers can't be added after picking another app; closing the
+      dialog cancels a running Connect; app names, layer titles and server messages are shown
+      as plain text; QGIS older than 3.30 gets a clear message
+
+    1.9.0 - Databricks map services (WMS + WFS)
     - New: Add Databricks Map Service: connect QGIS to a WMS/WFS map service running as a
       Databricks App, in one step. Pick the app; the plugin signs in with your saved OAuth
       connection, creates standard QGIS WMS and WFS connections, and adds the layers you tick

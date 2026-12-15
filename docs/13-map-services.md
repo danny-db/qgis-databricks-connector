@@ -22,3 +22,20 @@ A **Databricks map service** is a Databricks App that serves Unity Catalog data 
 - Feature layers request only what's in view, so large tables stay responsive; each request is capped at the layer's *max features* (set by the app's admin).
 - The layers you see are the curated list the app's admin publishes, filtered by what you can read.
 - To connect other tools (ArcGIS Pro, GDAL, Python) or QGIS without this plugin, see the app's [connection guides](https://github.com/danny-db/databricks-ogc-services/tree/main/docs).
+
+## If Connect shows an error
+| The message says | Why | What to do |
+|---|---|---|
+| *This app isn't a Databricks map service* | The app you picked is another kind of Databricks App (a dashboard or web map, for example). The list shows every app in the workspace, and only Databricks OGC Services apps serve WMS and WFS | Pick the map service app. No map service yet? Someone who can create apps sets one up once: [Getting started with Databricks OGC Services](https://github.com/danny-db/databricks-ogc-services/blob/main/docs/getting-started.md) |
+| *Databricks Apps need an OAuth sign-in* | The connection uses a personal access token; Databricks Apps accept OAuth sign-ins only | In **Connect to Databricks SQL**, set **Auth Method** to **OAuth (browser login / SSO)**, click **Sign in**, then **Connect** again |
+| *The app didn't accept your Databricks sign-in* or *The app sent the request to the Databricks sign-in page* | The app turned your saved sign-in down, for example because it was revoked | The plugin clears that sign-in. Click **Connect** again: the browser opens for a fresh sign-in. If it keeps happening, ask the app's owner whether your account may use the app |
+| *You don't have access to this app* | You don't have **Can use** on the app | Ask the app's owner: **Compute → Apps → the app → Permissions → Can use** |
+| *The app isn't running, or is still starting* | The app is stopped, or still installing after a start (two to three minutes) | Start it in **Compute → Apps** and wait until it shows **Running**, then **Connect** again |
+| *The map service reported a problem: …* | The map service answered with an error of its own, for example its SQL warehouse is stopped | Follow the message, or pass it to the app's admin |
+| *The map service answered WMS, but its /wfs address …* | Raster layers (WMS) work, but the feature layers (WFS) don't | Ask the app's admin to check the app's feature layers |
+| *A map service named … already exists for another app* | That connection name is in use for a different app, for example the same app in another workspace | Pick another **Connection name in QGIS** |
+| *Databricks map services need QGIS 3.30 or newer* | Map services use QGIS's connection settings from version 3.30 | Upgrade QGIS |
+
+When Connect fails, the plugin stores no map service: no WMS/WFS connections and no saved map-service sign-in. (Your sign-in to the Databricks workspace itself, from a browser sign-in during Connect, is kept for next time.)
+
+Version 1.9.0 could leave WMS and WFS connections behind in the **Browser** panel after a failed Connect. Right-click them there to remove them, or **Connect** to the right app under the same name to replace them.
