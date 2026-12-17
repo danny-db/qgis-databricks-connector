@@ -536,7 +536,11 @@ class MapServiceDialog(QDialog):
             self.load_apps()
 
     def hideEvent(self, event):
-        self._cancelled = True     # Close only hides the dialog: drop a Connect that is still running
+        # Close only hides the dialog: drop a Connect that is still running. A spontaneous hide
+        # is the window system minimising it (or its owner, on Windows) while the user signs
+        # in to the browser; that Connect must carry on.
+        if not event.spontaneous():
+            self._cancelled = True
         super().hideEvent(event)
 
     def _run(self, fn, on_done, *args, on_error=None):
@@ -578,7 +582,8 @@ class MapServiceDialog(QDialog):
             return
         self._status("Loading Databricks apps...")
         self.app_combo.clear()
-        self._run(list_apps, lambda apps: self._apps_loaded(apps, conn), connection_config(conn))
+        self._run(list_apps, lambda apps: self._apps_loaded(apps, conn), connection_config(conn),
+                  on_error=lambda exc: conn == self.conn_combo.currentText() and self._failed(str(exc)))
 
     def _apps_loaded(self, apps, conn=None):
         if conn is not None and conn != self.conn_combo.currentText():
