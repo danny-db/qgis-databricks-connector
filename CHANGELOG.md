@@ -4,13 +4,15 @@ What changed in each release of the QGIS Databricks DBSQL Connector, newest firs
 
 ## v1.9.1
 
+Thanks to [@tiems90](https://github.com/tiems90) for this release ([#21](https://github.com/danny-db/qgis-databricks-connector/pull/21)).
+
 - **QGIS stays responsive with a map service added**: after you added a Databricks map service, QGIS could become slow or seem to freeze: the app list took long to load, ticking layers lagged, panning stuttered. The automatic sign-in renewal kept restarting itself; it now renews once when you unlock QGIS and then on its regular schedule
 - **Clear Connect errors**: when the app you pick isn't a working map service, **Add Databricks Map Service** now says why and what to do (*This app isn't a Databricks map service*, sign in again, ask for **Can use**, start the app, or the map service's own error message), with a link to [the guide](docs/13-map-services.md#if-connect-shows-an-error), instead of an error such as *mismatched tag: line 11, column 6*
 - **Nothing left behind**: **Connect** checks the app first and only then stores the map service (its WMS/WFS connections and the sign-in they use), so picking the wrong app stores no map service and doesn't ask for the QGIS master password
 - **A rejected sign-in is cleared**: when the app turns your sign-in down, the plugin clears it, so the next **Connect** opens the browser for a fresh sign-in instead of failing the same way
 - **Connection name follows the app**: **Connection name in QGIS** now updates when you pick a different app (*Databricks <app name>*). A name you typed yourself is kept, and a name already used for another app (for example the same app in another workspace) gets the connection's name added instead of taking over that map service
 - **Safer map-service sign-in**: when **Add Databricks Map Service** follows a redirect, it passes your sign-in on only within the same address (scheme, host and port), and it refuses redirects to non-https addresses
-- **Fixes**: layers of the previously connected app can no longer be added after you pick another app; closing the dialog cancels a Connect that is still running; app names, layer titles and server messages are always shown as plain text; on QGIS older than 3.30, Add Databricks Map Service says it needs 3.30 instead of failing to open
+- **Fixes**: layers of the previously connected app can no longer be added after you pick another app; closing the dialog cancels a Connect that is still running (minimising it, for example to finish the browser sign-in, doesn't); app names, layer titles and server messages are always shown as plain text; on QGIS older than 3.30, Add Databricks Map Service says it needs 3.30 instead of failing to open
 
 ## v1.9.0
 
