@@ -384,6 +384,14 @@ def ensure_oauth_sign_in(hostname):
     return _interactive_oauth(hostname)
 
 
+def forget_saved_sign_in(hostname):
+    """Forget the plugin's saved OAuth sign-in for hostname, so the next sign-in opens the browser
+    (used when a Databricks App rejects a token that hasn't expired yet)."""
+    persistence = _make_oauth_persistence()
+    if persistence is not None:
+        persistence.forget(_cache_key(hostname))
+
+
 def _interactive_oauth(hostname):
     """Sign in through the browser (only if needed) and save the tokens to the
     plugin's cache, without opening a SQL session, so it works for every

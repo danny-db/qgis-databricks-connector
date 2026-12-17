@@ -14,7 +14,9 @@ Layers added from the connections are ordinary QGIS WMS/WFS layers.
 """
 
 import hashlib
+import html
 import json
+import urllib.error
 import urllib.parse
 import urllib.request
 from xml.etree import ElementTree as ET  # nosec B405 - only parses capabilities from the user's own Databricks app over https
@@ -26,17 +28,24 @@ from qgis.PyQt.QtWidgets import (
 )
 from qgis.core import (
     Qgis, QgsApplication, QgsAuthMethodConfig, QgsDataSourceUri, QgsMessageLog, QgsProject,
-    QgsRasterLayer, QgsSettingsTree, QgsVectorLayer,
+    QgsRasterLayer, QgsVectorLayer,
 )
+try:
+    from qgis.core import QgsSettingsTree       # QGIS 3.30+
+except ImportError:                             # older QGIS: the dialog says map services need 3.30
+    QgsSettingsTree = None
 
 from .databricks_auth import (
-    AUTH_OAUTH_U2M, _clean_host, ensure_oauth_sign_in, get_bearer_token, normalise_auth_method,
+    AUTH_OAUTH_U2M, _clean_host, ensure_oauth_sign_in, forget_saved_sign_in, get_bearer_token,
+    normalise_auth_method,
 )
 from .databricks_map_explain import connection_config, default_connection_name, saved_connection_names
 
 _GROUP = "DatabricksConnector/MapServices"
 _LOG = "Databricks Connector"
 REFRESH_INTERVAL_MS = 5 * 60 * 1000
+MAP_SERVICE_HELP_URL = "https://danny-db.github.io/qgis-databricks-connector/13-map-services/#if-connect-shows-an-error"
+NEEDS_QGIS_330 = "Databricks map services need QGIS 3.30 or newer."
 
 
 def _log(msg, level=Qgis.MessageLevel.Info):
@@ -54,16 +63,43 @@ def _https(host, path):
     return f"https://{host}{path}"
 
 
-def _rest(url, token, data=None, timeout=30):
-    """GET (or form POST) a fixed https URL with a bearer token; returns parsed JSON."""
+def _origin(url):
+    """(scheme, host, port) of a URL, with the default port filled in."""
+    p = urllib.parse.urlparse(url)
+    return p.scheme, (p.hostname or "").lower(), p.port or {"https": 443, "http": 80}.get(p.scheme)
+
+
+class _SameHostAuthRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow https redirects only; send the bearer token on only to the same scheme, host and port."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlparse(newurl).scheme != "https":
+            raise urllib.error.HTTPError(newurl, code, "Redirect to a non-https address was refused", headers, fp)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        auth = req.unredirected_hdrs.get("Authorization")
+        if new is not None and auth and _origin(new.full_url) == _origin(req.full_url):
+            new.add_unredirected_header("Authorization", auth)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_SameHostAuthRedirect)
+
+
+def _open(url, token, data=None, timeout=30):
+    """Open a fixed https URL with a bearer token (never sent on to another host)."""
     if not url.startswith("https://"):
         raise ValueError("Only https URLs are allowed")
+    headers = {"Content-Type": "application/x-www-form-urlencoded"} if data else {}
+    req = urllib.request.Request(url, data=data, headers=headers, method="POST" if data else "GET")
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    return _OPENER.open(req, timeout=timeout)  # nosec B310 - https only (checked above)
+
+
+def _rest(url, token, data=None, timeout=30):
+    """GET (or form POST) a fixed https URL with a bearer token; returns parsed JSON."""
     body = urllib.parse.urlencode(data).encode() if data else None
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
-    if body:
-        headers["Content-Type"] = "application/x-www-form-urlencoded"
-    req = urllib.request.Request(url, data=body, headers=headers, method="POST" if body else "GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310 - https only (checked above)
+    with _open(url, token, body, timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
@@ -162,6 +198,8 @@ def upsert_authcfg(service_name, token, authcfg_id=None, new_id=None):
 
 
 def _ows_setting(service, conn_name, key, value):
+    if QgsSettingsTree is None:
+        raise RuntimeError(NEEDS_QGIS_330)
     node = QgsSettingsTree.node("connections").childNode("ows").childNode("connections")
     node.childSetting(key).setVariantValue(value, [service, conn_name])
 
@@ -195,6 +233,26 @@ def check_service_name(conn_name):
         raise ValueError("The connection name can't contain / or \\")
 
 
+def _same_app(url_a, url_b):
+    return (url_a or "").rstrip("/").lower() == (url_b or "").rstrip("/").lower()
+
+
+def name_conflict(conn_name, app_url):
+    """A message if conn_name is already a map service for another app, else None. Reusing it
+    would point that service's sign-in, and the layers in projects that use it, at this app."""
+    existing = registered_services().get(conn_name)
+    if existing and existing.get("app_url") and not _same_app(existing["app_url"], app_url):
+        return (f"A map service named '{conn_name}' already exists for another app ({existing['app_url']}). "
+                f"Pick another name in Connection name in QGIS.")
+    return None
+
+
+def default_service_name(app_name, app_url, connection):
+    """'Databricks <app>', plus the connection's name when that is taken by another app."""
+    name = f"Databricks {app_name}"
+    return f"{name} ({connection})" if name_conflict(name, app_url) else name
+
+
 def add_map_service(conn_name, app_name, app_url, connection, token=None):
     """Store the token, create the WMS/WFS connections (GUI thread). Returns the authcfg ID.
     Without a token it signs in first (the dialog fetches it on a worker thread instead)."""
@@ -202,12 +260,15 @@ def add_map_service(conn_name, app_name, app_url, connection, token=None):
     config = connection_config(connection)
     if not config.get("hostname"):
         raise ValueError(f"Saved connection '{connection}' was not found")
+    conflict = name_conflict(conn_name, app_url)
+    if conflict:
+        raise ValueError(conflict)
     token = token or app_token(config, app_name)
     if not token:
         raise OAuthRequired("Sign in to Databricks first (Connect to Databricks SQL > Sign in).")
     if not ensure_master_password():
         raise RuntimeError("QGIS needs its master password to store the sign-in")
-    previous = registered_services().get(conn_name, {}).get("authcfg") or None
+    previous = registered_services().get(conn_name, {}).get("authcfg") or None   # same app (checked above)
     authcfg_id = upsert_authcfg(conn_name, token, previous, stable_authcfg_id(app_url))
     register_connections(conn_name, app_url, authcfg_id)
     remember_service(conn_name, app_name, app_url, connection, authcfg_id)
@@ -258,25 +319,118 @@ def refresh_tokens():
 # Capabilities and layers
 # ---------------------------------------------------------------------------
 
-def _get_xml(url, token):
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    if not url.startswith("https://"):
-        raise ValueError("Only https URLs are allowed")
-    with urllib.request.urlopen(req, timeout=60) as resp:  # nosec B310 - https only (checked above)
-        return ET.fromstring(resp.read())  # nosec B314 - capabilities from the user's own Databricks app
+class MapServiceError(Exception):
+    """Connect failed in a way the user can act on; the message says what to do.
+    sign_in_rejected: the app turned the Databricks sign-in down (the dialog then clears it)."""
+
+    def __init__(self, message, sign_in_rejected=False):
+        super().__init__(message)
+        self.sign_in_rejected = sign_in_rejected
+
+
+_SIGN_IN_CLEARED = ("The plugin has cleared that sign-in: click Connect again to sign in fresh in the browser. "
+                    "If it keeps happening, ask the app's owner whether your account may use the app.")
+
+
+def _not_a_map_service(why):
+    return MapServiceError(
+        f"This app isn't a Databricks map service: {why}. Pick an app that runs Databricks OGC "
+        f"Services (WMS + WFS), or ask someone who can create apps to set one up. "
+        f"How to: {MAP_SERVICE_HELP_URL}")
+
+
+def _wfs_problem(why):
+    return MapServiceError(
+        f"The map service answered WMS, but its /wfs address {why}. Ask the app's admin to check its "
+        f"feature (WFS) layers, then Connect again. {MAP_SERVICE_HELP_URL}")
+
+
+def _http_problem(code, reason, path, kind="WMS"):
+    if code == 401:
+        return MapServiceError(f"The app didn't accept your Databricks sign-in (HTTP 401). {_SIGN_IN_CLEARED} "
+                               f"{MAP_SERVICE_HELP_URL}", sign_in_rejected=True)
+    if code == 403:
+        return MapServiceError(
+            "You don't have access to this app (HTTP 403). Ask its owner for Can use on the app "
+            f"(Compute > Apps > the app > Permissions). {MAP_SERVICE_HELP_URL}")
+    if kind == "WFS":                          # /wms just answered, so the app is a running map service
+        return _wfs_problem(f"failed (HTTP {code} {reason})")
+    if code == 404:
+        return _not_a_map_service(f"it has no {path} address (HTTP 404)")
+    if code in (502, 503, 504):
+        return MapServiceError(
+            f"The app isn't running, or is still starting (HTTP {code}). Start it in Compute > Apps, "
+            f"wait until it shows Running, then Connect again. {MAP_SERVICE_HELP_URL}")
+    return MapServiceError(f"The app answered {path} with HTTP {code} {reason}. {MAP_SERVICE_HELP_URL}")
+
+
+def _exception_report(body):
+    """The message of an OGC exception report (WMS ServiceExceptionReport / OWS ExceptionReport), or None."""
+    try:
+        root = ET.fromstring(body)  # nosec B314 - a reply from the user's own Databricks app
+    except ET.ParseError:
+        return None
+    if not root.tag.endswith("ExceptionReport"):
+        return None
+    return "; ".join(el.text.strip() for el in root.iter()
+                     if el.tag.endswith(("ServiceException", "ExceptionText")) and el.text and el.text.strip()) \
+        or "no details given"
+
+
+def _get_xml(url, token, kind):
+    """The app's capabilities document for kind ("WMS" or "WFS"), or a MapServiceError
+    that explains what the app returned instead (a web page, a sign-in page, an HTTP error)."""
+    path = "/" + kind.lower()
+    try:
+        with _open(url, token, timeout=60) as resp:
+            body, final_url = resp.read(), resp.geturl()
+    except urllib.error.HTTPError as exc:
+        code, reason = exc.code, exc.reason
+        try:
+            error_body = exc.read(65536) or b""
+        except Exception:
+            error_body = b""
+        exc.close()                                   # don't keep the failed response open
+        report = _exception_report(error_body) if error_body else None
+        if report and code not in (401, 403):
+            raise MapServiceError(f"The map service reported a problem (HTTP {code}): {report}. "
+                                  f"{MAP_SERVICE_HELP_URL}") from None
+        raise _http_problem(code, reason, path, kind) from None
+    report = _exception_report(body)
+    if report:
+        raise MapServiceError(f"The map service reported a problem: {report}. {MAP_SERVICE_HELP_URL}")
+    try:
+        root = ET.fromstring(body)  # nosec B314 - capabilities from the user's own Databricks app
+    except ET.ParseError:
+        root = None
+    roots = ("WMS_Capabilities", "WMT_MS_Capabilities") if kind == "WMS" else ("WFS_Capabilities",)  # WMS 1.3 / 1.1.1
+    if root is not None and root.tag.endswith(roots):
+        return root                    # capabilities, also when served after an (https) redirect
+    if _origin(final_url) != _origin(url):
+        # The Apps gateway sends requests it can't authenticate to the workspace sign-in page
+        raise MapServiceError("The app sent the request to the Databricks sign-in page instead of answering: "
+                              f"it didn't accept your sign-in. {_SIGN_IN_CLEARED} {MAP_SERVICE_HELP_URL}",
+                              sign_in_rejected=True)
+    if root is None:
+        looks_like_html = body.lstrip()[:15].lower().startswith((b"<!doctype html", b"<html"))
+        what = (f"returned a web page instead of a {kind} service" if looks_like_html
+                else f"didn't return {kind} capabilities")
+    else:
+        what = f"didn't return {kind} capabilities"
+    raise (_wfs_problem(what) if kind == "WFS" else _not_a_map_service(f"its {path} address {what}"))
 
 
 def service_layers(app_url, token):
     """[(kind, name, title)] from the app's WMS and WFS capabilities."""
     layers = []
-    wms = _get_xml(app_url + "/wms?SERVICE=WMS&REQUEST=GetCapabilities", token)
+    wms = _get_xml(app_url + "/wms?SERVICE=WMS&REQUEST=GetCapabilities", token, "WMS")
     for layer in wms.iter():
         if layer.tag.endswith("Layer"):
             name = next((c.text for c in layer if c.tag.endswith("Name")), None)
             title = next((c.text for c in layer if c.tag.endswith("Title")), None)
             if name:
                 layers.append(("WMS", name, title or name))
-    wfs = _get_xml(app_url + "/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetCapabilities", token)
+    wfs = _get_xml(app_url + "/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetCapabilities", token, "WFS")
     for ft in wfs.iter():
         if ft.tag.endswith("FeatureType"):
             name = next((c.text for c in ft if c.tag.endswith("Name")), None)
@@ -308,7 +462,7 @@ def make_layer(kind, name, title, app_url, authcfg_id):
 
 class _Worker(QThread):
     done = pyqtSignal(object)
-    failed = pyqtSignal(str)
+    failed = pyqtSignal(object)        # the exception
 
     def __init__(self, fn, *args):
         super().__init__()
@@ -318,7 +472,7 @@ class _Worker(QThread):
         try:
             self.done.emit(self._fn(*self._args))
         except Exception as exc:  # shown in the dialog
-            self.failed.emit(str(exc))
+            self.failed.emit(exc)
 
 
 class MapServiceDialog(QDialog):
@@ -332,6 +486,8 @@ class MapServiceDialog(QDialog):
         self._threads = []
         self._authcfg = None
         self._app_url = None
+        self._auto_name = ""       # the name this dialog filled in, so it can follow the picked app
+        self._cancelled = False    # set when the dialog is closed while Connect runs
 
         form = QFormLayout()
         self.conn_combo = QComboBox()
@@ -353,8 +509,10 @@ class MapServiceDialog(QDialog):
 
         self.connect_btn = QPushButton("Connect")
         self.connect_btn.setDefault(True)
-        self.status = QLabel("Pick a connection and an app, then Connect.")
+        self.status = QLabel()
         self.status.setWordWrap(True)
+        self.status.setOpenExternalLinks(True)     # error messages link to the guide
+        self._status("Pick a connection and an app, then Connect.")
         self.layer_list = QListWidget()
         buttons = QDialogButtonBox()
         self.add_btn = buttons.addButton("Add to Map", QDialogButtonBox.ButtonRole.AcceptRole)
@@ -377,83 +535,143 @@ class MapServiceDialog(QDialog):
         if self.conn_combo.count():
             self.load_apps()
 
-    def _run(self, fn, on_done, *args):
+    def hideEvent(self, event):
+        self._cancelled = True     # Close only hides the dialog: drop a Connect that is still running
+        super().hideEvent(event)
+
+    def _run(self, fn, on_done, *args, on_error=None):
         worker = _Worker(fn, *args)
         worker.done.connect(on_done)
-        worker.failed.connect(lambda msg: self._failed(msg))
+        worker.failed.connect(on_error or (lambda exc: self._failed(str(exc))))
         self._threads.append(worker)
         worker.start()
 
+    def _status(self, text):
+        """Plain text: app names, layer titles and server messages are never read as HTML."""
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
+        self.status.setText(text)
+
+    def _set_busy(self, busy):
+        for widget in (self.conn_combo, self.app_combo, self.reload_btn, self.name_edit, self.connect_btn):
+            widget.setEnabled(not busy)
+
     def _failed(self, msg):
-        self.status.setText(f"⚠️ {msg}")
-        self.connect_btn.setEnabled(True)
+        # Rich text so the help link can be clicked; the message itself is escaped
+        text = html.escape(str(msg), quote=False).replace(
+            MAP_SERVICE_HELP_URL, f'<a href="{MAP_SERVICE_HELP_URL}">{MAP_SERVICE_HELP_URL}</a>')
+        # QGIS's warning icon, not the "⚠️" emoji: on Qt5 (QGIS 3) its variation selector
+        # makes a word-wrapped label drop or garble the text
+        icon = QgsApplication.iconPath("mIconWarning.svg")
+        self.status.setTextFormat(Qt.TextFormat.RichText)
+        self.status.setText(f'<img src="{icon}" width="16" height="16"> {text}')
+        self._set_busy(False)
+
+    def _clear_layers(self):
+        """Forget the connected app: its layers must not be added against another app's address."""
+        self._authcfg = self._app_url = None
+        self.layer_list.clear()
+        self.add_btn.setEnabled(False)
 
     def load_apps(self, *_):
         conn = self.conn_combo.currentText()
         if not conn:
             return
-        self.status.setText("Loading Databricks apps...")
+        self._status("Loading Databricks apps...")
         self.app_combo.clear()
-        self._run(list_apps, self._apps_loaded, connection_config(conn))
+        self._run(list_apps, lambda apps: self._apps_loaded(apps, conn), connection_config(conn))
 
-    def _apps_loaded(self, apps):
+    def _apps_loaded(self, apps, conn=None):
+        if conn is not None and conn != self.conn_combo.currentText():
+            return                 # a late answer for a connection that is no longer picked
         self.app_combo.clear()
         for name, url, desc, state in apps:
             label = name + ("" if state == "ACTIVE" else f" ({state.lower() or 'stopped'})")
             self.app_combo.addItem(label, (name, url))
             if desc:
                 self.app_combo.setItemData(self.app_combo.count() - 1, desc, Qt.ItemDataRole.ToolTipRole)
-        self.status.setText(f"{len(apps)} apps. Pick your map service (WMS/WFS) app, then Connect.")
+        self._status(f"{len(apps)} apps. Pick your map service (WMS/WFS) app, then Connect.")
 
     def _app_changed(self, *_):
+        """Name the connections after the picked app, unless the user typed a name of their own."""
         data = self.app_combo.currentData()
-        if data and not self.name_edit.text().strip():
-            self.name_edit.setText(f"Databricks {data[0]}")
+        if data and self._app_url and not _same_app(data[1], self._app_url):
+            self._clear_layers()
+        current = self.name_edit.text().strip()
+        if data and (not current or current == self._auto_name):
+            self._auto_name = default_service_name(data[0], data[1], self.conn_combo.currentText())
+            self.name_edit.setText(self._auto_name)
 
     def connect_service(self):
         data = self.app_combo.currentData()
         conn = self.conn_combo.currentText()
-        name = self.name_edit.text().strip() or (f"Databricks {data[0]}" if data else "")
+        name = self.name_edit.text().strip() or (default_service_name(data[0], data[1], conn) if data else "")
         if not data or not conn or not name:
-            self.status.setText("Pick a connection and an app first.")
+            self._status("Pick a connection and an app first.")
             return
-        if not ensure_master_password():
-            self.status.setText("QGIS needs its master password to store the sign-in.")
+        if QgsSettingsTree is None:
+            self._failed(NEEDS_QGIS_330)
             return
         app_name, app_url = data
         try:
             check_service_name(name)
+            conflict = name_conflict(name, app_url)
+            if conflict:
+                raise ValueError(conflict)
         except ValueError as exc:
-            self.status.setText(f"⚠️ {exc}")
+            self._failed(str(exc))
             return
-        self.connect_btn.setEnabled(False)
-        self.status.setText(f"Signing in to {app_name}...")
+        self._clear_layers()
+        self._cancelled = False
+        self._set_busy(True)
+        self._status(f"Signing in to {app_name}...")
         # The token (and a browser sign-in, if one is needed) comes from a worker thread
         self._run(app_token, lambda token: self._signed_in(name, app_name, app_url, conn, token),
                   connection_config(conn), app_name)
 
     def _signed_in(self, name, app_name, app_url, conn, token):
+        # Check that the app is a map service before storing anything (sign-in, connections),
+        # so a wrong app leaves no map service behind and doesn't ask for the master password
+        if self._cancelled:
+            return self._set_busy(False)
+        if not token:                       # the browser sign-in was cancelled or failed
+            self._failed("Sign in to Databricks first (Connect to Databricks SQL > Sign in), then Connect again.")
+            return
+        self._status("Reading the service's layers...")
+        self._run(service_layers, lambda layers: self._checked(name, app_name, app_url, conn, token, layers),
+                  app_url, token, on_error=lambda exc: self._check_failed(exc, conn))
+
+    def _check_failed(self, exc, conn):
+        if getattr(exc, "sign_in_rejected", False):
+            # Sign in would keep reusing a token the app turned down: clear it so Connect signs in fresh
+            try:
+                forget_saved_sign_in(connection_config(conn).get("hostname"))
+            except Exception as forget_exc:  # never hide the real error
+                _log(f"Couldn't clear the saved sign-in: {forget_exc}", Qgis.MessageLevel.Warning)
+        self._failed(str(exc))
+
+    def _checked(self, name, app_name, app_url, conn, token, layers):
+        if self._cancelled:                 # closed meanwhile: don't ask for the master password now
+            return self._set_busy(False)
         try:
             self._authcfg = add_map_service(name, app_name, app_url, conn, token)
         except Exception as exc:
             self._failed(f"Couldn't connect: {exc}")
             return
         self._app_url = app_url
-        self.status.setText("Reading the service's layers...")
-        self._run(service_layers, self._layers_loaded, app_url, token)
+        self._layers_loaded(layers, name)
 
-    def _layers_loaded(self, layers):
+    def _layers_loaded(self, layers, name):
         self.layer_list.clear()
-        for kind, name, title in layers:
+        for kind, layer_name, title in layers:
             item = QListWidgetItem(f"{kind} · {title}")
-            item.setData(Qt.ItemDataRole.UserRole, (kind, name, title))
+            item.setData(Qt.ItemDataRole.UserRole, (kind, layer_name, title))
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.layer_list.addItem(item)
-        name = self.name_edit.text().strip()
-        self.status.setText(f"✅ Connected. '{name}' is now in the Browser panel under WMS/WMTS and WFS / OGC API "
-                            f"Features. Tick layers to add them now.")
-        self.connect_btn.setEnabled(True)
+        # name: the connection name saved at Connect (the field may have changed since)
+        self._status(f"✅ Connected. '{name}' is now in the Browser panel under WMS/WMTS and WFS / OGC API "
+                     f"Features. Tick layers to add them now.")
+        self._set_busy(False)
         self.add_btn.setEnabled(bool(layers))
 
     def add_selected(self):
@@ -470,9 +688,12 @@ class MapServiceDialog(QDialog):
             else:
                 failed.append(f"{title}: {layer.error().summary() or 'invalid'}")
         msg = f"Added {len(added)} layer(s)." + (f" Couldn't add: {'; '.join(failed)}" if failed else "")
-        self.status.setText(msg)
+        self._status(msg)                    # titles and errors come from the app: plain text only
         if failed:
-            QMessageBox.warning(self, "Add Databricks Map Service", msg)
+            box = QMessageBox(QMessageBox.Icon.Warning, "Add Databricks Map Service", msg,
+                              QMessageBox.StandardButton.Ok, self)
+            box.setTextFormat(Qt.TextFormat.PlainText)
+            box.exec()
 
 
 class TokenRefresher:
@@ -488,10 +709,17 @@ class TokenRefresher:
         self.timer.setInterval(REFRESH_INTERVAL_MS)
         self.timer.timeout.connect(self.refresh)
         self._worker = None
+        self._unlocked = False
         QgsApplication.authManager().masterPasswordVerified.connect(self._on_unlock)
 
     def _on_unlock(self, ok):
-        if ok:
+        # QGIS emits masterPasswordVerified on every master password check, not only when
+        # the user unlocks: apply_tokens() and each WMS/WFS request trigger one too.
+        # Refreshing on every emission made each refresh start the next, forever.
+        if not ok:
+            self._unlocked = False
+        elif not self._unlocked:
+            self._unlocked = True
             self.refresh()
 
     def start(self):
@@ -500,6 +728,10 @@ class TokenRefresher:
         self.timer.start()
 
     def refresh(self):
+        # Follow the real lock state: QGIS emits nothing when the cached master password is cleared.
+        # While locked, tokens are still renewed (that keeps the OAuth sign-in alive); apply_tokens
+        # writes them once QGIS is unlocked, and the next unlock refreshes again.
+        self._unlocked = QgsApplication.authManager().masterPasswordIsSet()
         services = registered_services()
         if not services or (self._worker is not None and self._worker.isRunning()):
             return
